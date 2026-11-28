@@ -9,6 +9,9 @@ pub mod error;
 pub mod key;
 pub mod plan;
 pub mod render;
+pub mod secrets;
+pub mod shell;
 pub mod step;
+pub mod systemd;
 
 pub use error::{Error, Result};

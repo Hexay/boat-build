@@ -36,7 +36,7 @@ pub enum Op {
     Run { cmd: CmdForm, env: BTreeMap<String, String>, user: String, workdir: String, secrets: Vec<SecretMount> },
     Copy { files: Vec<String>, srcs: Vec<String>, dest: String, chown: Option<String>, chmod: Option<String> },
     Env { vars: Vec<(String, String)> },
-    Workdir { path: String },
+    Workdir { path: String, user: String },
     User { user: String },
     Arg,
     Start,
@@ -182,7 +182,7 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
             Instr::Workdir(raw) => {
                 st.workdir = join(&st.workdir, &st.word(raw).map_err(at)?);
                 h = h.field("WORKDIR").field(&st.workdir);
-                Op::Workdir { path: st.workdir.clone() }
+                Op::Workdir { path: st.workdir.clone(), user: st.user.clone() }
             }
             Instr::User(raw) => {
                 st.user = st.word(raw).map_err(at)?;

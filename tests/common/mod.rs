@@ -21,6 +21,10 @@ pub struct FakeBoat {
     pub saved: Mutex<BTreeMap<String, String>>,
     /// (path, owner) of every entry of every uploaded tar.
     pub tar_entries: Mutex<Vec<(String, String)>>,
+    /// (remote path, content) of every non-tar upload.
+    pub uploads: Mutex<Vec<(String, Vec<u8>)>>,
+    /// Every exec command, verbatim.
+    pub commands: Mutex<Vec<String>>,
 }
 
 impl FakeBoat {
@@ -53,12 +57,17 @@ impl Boat for FakeBoat {
             .copied()
             .unwrap_or("other");
         self.log(format!("exec {kind}"));
+        self.commands.lock().unwrap().push(command.into());
         output(Stream::Stdout, "ok\n");
         let fail = self.fail_exec_containing.is_some_and(|f| command.contains(f));
         Ok(if fail { 1 } else { 0 })
     }
     fn upload(&self, _id: &str, local: &Path, remote: &str) -> Result<()> {
         self.log(format!("upload {remote}"));
+        if !remote.ends_with(".tar") {
+            self.uploads.lock().unwrap().push((remote.into(), std::fs::read(local)?));
+            return Ok(());
+        }
         let mut ar = tar::Archive::new(std::fs::File::open(local)?);
         for e in ar.entries()? {
             let e = e?;
@@ -108,6 +117,18 @@ impl FakeBoat {
 
 pub const DF: &str = "FROM boat\nWORKDIR /srv/app\nCOPY --chown=user:user src/ ./\nRUN make\nCMD [\"./app\"]\n";
 
+/// Decodes every base64 script embedded in an exec command (see `shell::install`).
+pub fn scripts_in(command: &str) -> Vec<String> {
+    use base64::Engine;
+    command
+        .split("echo ")
+        .skip(1)
+        .filter_map(|s| s.split(' ').next())
+        .filter_map(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .map(|b| String::from_utf8(b).unwrap())
+        .collect()
+}
+
 pub fn fixture(df: &str) -> (tempfile::TempDir, Plan) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src/lib")).unwrap();
@@ -130,6 +151,7 @@ pub fn opts(save: bool) -> BuildOptions {
         use_cache: true,
         checkpoint_after: Duration::from_secs(3600),
         poll: Duration::ZERO,
+        secrets: Default::default(),
     }
 }
 
