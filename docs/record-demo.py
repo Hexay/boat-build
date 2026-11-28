@@ -2,8 +2,10 @@
 
 usage: python3 -I rec.py <out.cast> <cwd> <cmd> [<cmd> ...]
 
-All commands run in one bash in a 100x30 pty, so shell state (and boat's "last box in this shell") carries over.
-Typing is simulated on a virtual clock; output keeps its real timing (agg's --idle-time-limit squeezes waits)."""
+All commands run in one bash in a 100x30 pty, so shell state carries over. `REC_SETUP` (env) runs first,
+unrecorded: the demo uses it for what boat's shell integration does in a real terminal (export BOAT_CURRENT_ID
+from BOAT_CURRENT_ID_FILE before each prompt). Typing is simulated on a virtual clock; output keeps its real
+timing (agg's --idle-time-limit squeezes waits)."""
 import codecs, fcntl, json, os, pty, random, struct, sys, termios, time
 
 COLS, ROWS = 100, 30
@@ -55,15 +57,18 @@ def send(cmd):
 
 send("stty -echo")
 read_until_done(record=False)
+if os.environ.get("REC_SETUP"):
+    send(os.environ["REC_SETUP"])
+    read_until_done(record=False)
 for i, cmd in enumerate(cmds):
-    emit("\x1b[1;32m$\x1b[0m ", 0.6 if i else 0.3)
+    emit("\x1b[1;32m$\x1b[0m ", 0.4 if i else 0.2)
     for ch in cmd:
-        emit(ch, random.uniform(0.03, 0.08))
-    emit("\r\n", 0.35)
+        emit(ch, random.uniform(0.008, 0.016))
+    emit("\r\n", 0.1)
     send(cmd)
     read_until_done(record=True)
-    emit("", 1.6)
-emit("\x1b[1;32m$\x1b[0m ", 0.4)
+    emit("", 0.3)
+emit("\x1b[1;32m$\x1b[0m ", 0.3)
 emit("", 2.5)
 os.write(fd, b"exit\n")
 
