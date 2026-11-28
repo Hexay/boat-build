@@ -19,9 +19,10 @@ fn forced_checkpoint_stops_saves_and_resumes() {
     let out = run(&boat, CP, &opts(true)).unwrap();
     let calls = boat.calls();
     assert_eq!(
-        after(&calls, "exec run-")[..5],
+        after(&calls, "exec run-")[..6],
         [
             "exec run-".to_string(),
+            "exec other".into(),
             "stop".into(),
             format!("save {}", n[3]),
             "resume".into(),
@@ -82,6 +83,17 @@ fn fully_cached_without_a_tag_needs_no_box() {
 }
 
 #[test]
+fn fully_cached_and_the_tag_already_holds_it_needs_no_box() {
+    let fin = names(DF).pop().unwrap();
+    let boat = FakeBoat::with_saved(&[&fin]);
+    let m = boat_build::boat::Manifest { tool: "boat-build".into(), snapshot: fin.clone(), ..Default::default() };
+    boat.put("demo", "2026-11-28T00:00:00Z", Some(m));
+    let out = run(&boat, DF, &opts(true)).unwrap();
+    assert!(out.up_to_date);
+    assert_eq!(boat.calls(), vec!["is_trial", "list bb-demo-"]);
+}
+
+#[test]
 fn fully_cached_with_a_tag_only_saves_the_tag() {
     let fin = names(DF).pop().unwrap();
     let boat = FakeBoat::with_saved(&[&fin]);
@@ -92,11 +104,13 @@ fn fully_cached_with_a_tag_only_saves_the_tag() {
             "is_trial".to_string(),
             "list bb-demo-".into(),
             format!("create small from=Some({fin:?})"),
+            "exec other".into(),
             "stop".into(),
             "save demo".into(),
             "delete bx_fake".into(),
         ]
     );
+    assert!(boat.commands.lock().unwrap()[0].contains(".ascii/processes"), "exec logs are scrubbed before a save");
     assert_eq!(out.saved, vec!["demo".to_string()]);
 }
 

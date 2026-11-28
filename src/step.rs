@@ -49,6 +49,12 @@ pub fn copy_extract(index: usize) -> String {
     format!("sudo tar -xf {tar} -C / --same-owner --same-permissions && rm -f {tar}")
 }
 
+/// boat keeps every streaming exec's stdout/stderr in `~/.ascii/processes`, which snapshots keep (spike S9), so the
+/// build's own logs are removed before each save. The folder only exists once a streaming exec has run.
+pub fn scrub_exec_logs() -> String {
+    "rm -rf \"$HOME/.ascii/processes\"".into()
+}
+
 pub fn prepare_remote_dir() -> String {
     format!("mkdir -p {REMOTE_DIR}")
 }

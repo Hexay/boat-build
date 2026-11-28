@@ -19,6 +19,7 @@ fn full_build_runs_steps_then_stops_saves_and_deletes() {
             "exec tar -xf".into(),
             "exec run-".into(),
             "exec boat-build/env.sh".into(),
+            "exec other".into(),
             "stop".into(),
             format!("save {fin}"),
             "save demo".into(),

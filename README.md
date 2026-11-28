@@ -70,7 +70,8 @@ a Dockerfile.
 
 Secrets are uploaded to RAM on the box and bind-mounted at their target in a private mount namespace for that one
 step. They never appear on a command line, in a cache key or on the box's disk, so no snapshot holds them, unless
-your own step copies one somewhere.
+your own step writes one to a file. Printing one is safe: boat records every exec's output under
+`~/.ascii/processes`, and boat-build deletes the build's records before each save.
 
 The final `ENV` is also written to `/etc/profile.d`, and `/etc/boat-build/manifest.json` records the build.
 
@@ -100,7 +101,8 @@ fresh checkpoints belong to no finished build yet.
 
 ## Status
 
-v0.1. Parsing, planning, every boat call and the cache logic are covered by tests against a fake boat, and builds
-with `--no-save`, secrets, the CMD service and stop/resume are checked live. Cached rebuilds and checkpoints
-against a paid account are the part least exercised so far; please open an issue with the output if one misbehaves.
+v0.1. Parsing, planning, every boat call and the cache logic are covered by tests against a fake boat. Live on boat:
+a cold build with a checkpoint (~8 min for `examples/node-app`), an unchanged rebuild (1 s, no box), a rebuild from
+the checkpoint after an edit, boxes from the tag running the CMD service, `ls`/`prune`, and a step that prints its
+secret leaving no trace in the checkpoint or the tag. Please open an issue with the output if something misbehaves.
 Design notes and the experiments behind them: [docs/plan.md](docs/plan.md).
