@@ -125,8 +125,18 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
   a resume within 10 min gets the kept machine back without counting as a start (FAQ). Saving the running
   box directly is a later optimisation if S2 proves it fresh.
 - `step.rs` parses the S6 JSONL events, which gives exact exit codes and separate stdout and stderr streams.
-- Still to verify on a paid account: S2, `new --from` across sizes, saved-entry fields, and whether saving a
-  stopped box is allowed.
+- Still to verify on a paid account: `new --from` across sizes, and stop → save → resume end to end.
+
+### From boat's OpenAPI (`docs.boat.dev/openapi/boat-v1.yaml`, read 2026-11-28)
+
+- Saved names must match `^[a-z0-9][a-z0-9-]{0,62}$`, so `-t` follows that rule too. The cache names fit (≤60 chars).
+- A save answers `202 saving` and finishes later (`ready`/`failed`). The build polls `GET /saved-snapshots/{name}`
+  and deletes the box only after every save settles, including checkpoints taken before a failed step.
+- Re-saving a name replaces it once the new save is ready, which is how tags, `--no-cache` and `--pull` update.
+- Saving a running box "takes a fresh capture first", so S2 is answered by the docs. Checkpoints still stop first;
+  saving the running box would skip the resume and is the later optimisation.
+- `GET /saved-snapshots?namePrefix=bb-<project>-` is the cache lookup; `X-Boat-Org` scopes it to `--org`.
+- `FROM boat:<name>` keys on the base's `snapshotId`, so re-saving the base invalidates the cache.
 
 ## Testing
 
@@ -144,7 +154,8 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 2. M1: parser, plan and `--dry-run`, with no boat calls. **Done 2026-11-28**: `cargo test`, `examples/node-app`.
 3. M2: `build` without cache, and cleanup. **Done 2026-11-28.** Added `--no-save` (runs every step, saves nothing;
    works on the trial) and `--keep-box`. Live-tested on `examples/node-app` with `--no-save`.
-4. M3: checkpoints, cache lookup, tags.
+4. M3: checkpoints, cache lookup, tags. **Code done 2026-11-28** (FakeBoat tests; API dry-run checked live).
+   A cached rebuild on boat still needs a paid account.
 5. M4: secrets, CMD unit.
 6. M5: `ls`, `prune`.
 7. M6: README, release v0.1.0.

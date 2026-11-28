@@ -1,4 +1,5 @@
-use super::{Boat, BoxSpec, Stream};
+use super::api::Api;
+use super::{Boat, BoxSpec, Saved, Stream};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
@@ -9,12 +10,13 @@ use std::process::{Command, Stdio};
 pub struct CliBoat {
     bin: PathBuf,
     org: Option<String>,
+    api: Api,
 }
 
 impl CliBoat {
-    pub fn new(org: Option<String>) -> Self {
+    pub fn new(org: Option<String>) -> Result<Self> {
         let bin = std::env::var_os("BOAT_BIN").map(PathBuf::from).unwrap_or_else(|| "boat".into());
-        CliBoat { bin, org }
+        Ok(CliBoat { bin, api: Api::discover(org.clone())?, org })
     }
 
     /// `boat <args> --no-update [--org X] [--json]`; the boat CLI must not self-update mid-build.
@@ -137,11 +139,23 @@ impl Boat for CliBoat {
         self.run_json(&["stop", id]).map(drop)
     }
 
+    fn resume(&self, id: &str) -> Result<()> {
+        self.run_json(&["resume", id]).map(drop)
+    }
+
     fn save(&self, id: &str, name: &str) -> Result<()> {
         self.run_json(&["snapshot", id, name]).map(drop)
     }
 
     fn delete(&self, id: &str) -> Result<()> {
         self.run_json(&["delete", id, "--yes"]).map(drop)
+    }
+
+    fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>> {
+        self.api.list_saved(prefix)
+    }
+
+    fn get_saved(&self, name: &str) -> Result<Option<Saved>> {
+        self.api.get_saved(name)
     }
 }

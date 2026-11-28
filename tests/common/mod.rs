@@ -1,0 +1,144 @@
+#![allow(dead_code)]
+
+use boat_build::boat::{Boat, BoxSpec, Saved, Stream};
+use boat_build::build::{BuildOptions, Outcome, build};
+use boat_build::context::Context;
+use boat_build::plan::{Options, Plan, plan};
+use boat_build::{Result, dockerfile};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Records every call. Saves are ready at once unless named in `fail_save`.
+#[derive(Default)]
+pub struct FakeBoat {
+    pub trial: bool,
+    pub fail_exec_containing: Option<&'static str>,
+    pub fail_save: Option<String>,
+    pub calls: Mutex<Vec<String>>,
+    /// Saved snapshot name -> status.
+    pub saved: Mutex<BTreeMap<String, String>>,
+    /// (path, owner) of every entry of every uploaded tar.
+    pub tar_entries: Mutex<Vec<(String, String)>>,
+}
+
+impl FakeBoat {
+    pub fn with_saved(names: &[&str]) -> Self {
+        let fake = FakeBoat::default();
+        fake.saved.lock().unwrap().extend(names.iter().map(|n| (n.to_string(), "ready".to_string())));
+        fake
+    }
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn log(&self, s: String) {
+        self.calls.lock().unwrap().push(s);
+    }
+}
+
+impl Boat for FakeBoat {
+    fn is_trial(&self) -> Result<bool> {
+        self.log("is_trial".into());
+        Ok(self.trial)
+    }
+    fn create(&self, spec: &BoxSpec) -> Result<String> {
+        self.log(format!("create {} from={:?}", spec.box_type, spec.from));
+        Ok("bx_fake".into())
+    }
+    fn exec(&self, _id: &str, command: &str, output: &mut dyn FnMut(Stream, &str)) -> Result<i32> {
+        let kind = ["boat-build/env.sh", "run-", "tar -xf", "mkdir -p '/", "mkdir -p /tmp"]
+            .iter()
+            .find(|k| command.contains(**k))
+            .copied()
+            .unwrap_or("other");
+        self.log(format!("exec {kind}"));
+        output(Stream::Stdout, "ok\n");
+        let fail = self.fail_exec_containing.is_some_and(|f| command.contains(f));
+        Ok(if fail { 1 } else { 0 })
+    }
+    fn upload(&self, _id: &str, local: &Path, remote: &str) -> Result<()> {
+        self.log(format!("upload {remote}"));
+        let mut ar = tar::Archive::new(std::fs::File::open(local)?);
+        for e in ar.entries()? {
+            let e = e?;
+            let owner = e.header().username().ok().flatten().unwrap_or("?").to_string();
+            self.tar_entries.lock().unwrap().push((e.path()?.display().to_string(), owner));
+        }
+        Ok(())
+    }
+    fn extend(&self, _id: &str, _ttl: u64) -> Result<()> {
+        self.log("extend".into());
+        Ok(())
+    }
+    fn stop(&self, _id: &str) -> Result<()> {
+        self.log("stop".into());
+        Ok(())
+    }
+    fn resume(&self, _id: &str) -> Result<()> {
+        self.log("resume".into());
+        Ok(())
+    }
+    fn save(&self, _id: &str, name: &str) -> Result<()> {
+        self.log(format!("save {name}"));
+        let status = if self.fail_save.as_deref() == Some(name) { "failed" } else { "ready" };
+        self.saved.lock().unwrap().insert(name.into(), status.into());
+        Ok(())
+    }
+    fn delete(&self, id: &str) -> Result<()> {
+        self.log(format!("delete {id}"));
+        Ok(())
+    }
+    fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>> {
+        self.log(format!("list {prefix}"));
+        let saved = self.saved.lock().unwrap();
+        Ok(saved.keys().filter(|n| n.starts_with(prefix)).map(|n| self.entry(n, &saved[n])).collect())
+    }
+    fn get_saved(&self, name: &str) -> Result<Option<Saved>> {
+        Ok(self.saved.lock().unwrap().get(name).map(|st| self.entry(name, st)))
+    }
+}
+
+impl FakeBoat {
+    fn entry(&self, name: &str, status: &str) -> Saved {
+        let error = (status == "failed").then(|| "disk full".to_string());
+        Saved { name: name.into(), status: status.into(), error, snapshot_id: Some(format!("snap_{name}")) }
+    }
+}
+
+pub const DF: &str = "FROM boat\nWORKDIR /srv/app\nCOPY --chown=user:user src/ ./\nRUN make\nCMD [\"./app\"]\n";
+
+pub fn fixture(df: &str) -> (tempfile::TempDir, Plan) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/lib")).unwrap();
+    std::fs::write(dir.path().join("src/main.c"), "int main(){}").unwrap();
+    std::fs::write(dir.path().join("src/lib/x.c"), "").unwrap();
+    let ctx = Context::open(dir.path()).unwrap();
+    let p = plan(&dockerfile::parse(df).unwrap(), &ctx, &Options { project: "demo".into(), ..Default::default() }).unwrap();
+    (dir, p)
+}
+
+pub fn opts(save: bool) -> BuildOptions {
+    BuildOptions {
+        box_type: "small".into(),
+        ttl_secs: 7200,
+        keepalive: Duration::from_secs(3600),
+        save,
+        keep_box: false,
+        tag: Some("demo".into()),
+        version: "test".into(),
+        use_cache: true,
+        checkpoint_after: Duration::from_secs(3600),
+        poll: Duration::ZERO,
+    }
+}
+
+pub fn run(boat: &FakeBoat, df: &str, o: &BuildOptions) -> Result<Outcome> {
+    let (dir, p) = fixture(df);
+    build(&p, &Context::open(dir.path()).unwrap(), boat, o, &mut |_| {})
+}
+
+/// The snapshot names of a plan's steps, by position.
+pub fn names(df: &str) -> Vec<String> {
+    fixture(df).1.steps.iter().map(|s| s.snapshot.clone()).collect()
+}
