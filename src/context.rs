@@ -3,9 +3,21 @@ use crate::{Error, Result};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
 use std::cell::OnceCell;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
+
+#[cfg(unix)]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
+}
+
+/// Windows has no permission bits: files hash as 0644 (0444 if read-only), so keys differ from a Unix checkout of
+/// the same tree, and COPY drops the executable bit (use `--chmod`).
+#[cfg(not(unix))]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    if meta.permissions().readonly() { 0o444 } else { 0o644 }
+}
 
 /// The build context directory, filtered by `.dockerignore` (Docker semantics: last match wins, `!` re-includes).
 pub struct Context {
@@ -123,7 +135,7 @@ impl Context {
         for rel in &files {
             let path = self.root.join(rel);
             let meta = std::fs::symlink_metadata(&path)?;
-            h = h.field(rel).field(format!("{:o}", meta.permissions().mode() & 0o7777));
+            h = h.field(rel).field(format!("{:o}", mode(&meta)));
             h = if meta.file_type().is_symlink() {
                 h.field("link").field(std::fs::read_link(&path)?.as_os_str().as_encoded_bytes())
             } else {
