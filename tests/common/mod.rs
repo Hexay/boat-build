@@ -23,8 +23,9 @@ pub struct FakeBoat {
     pub tar_entries: Mutex<Vec<(String, String)>>,
     /// (remote path, content) of every non-tar upload.
     pub uploads: Mutex<Vec<(String, Vec<u8>)>>,
-    /// Every exec command, verbatim.
+    /// Every exec command, verbatim, and the box it ran on.
     pub commands: Mutex<Vec<String>>,
+    pub exec_boxes: Mutex<Vec<String>>,
     /// Saved snapshot name -> createdAt, and -> manifest.
     pub created: Mutex<BTreeMap<String, String>>,
     pub manifests: Mutex<BTreeMap<String, Manifest>>,
@@ -53,7 +54,8 @@ impl Boat for FakeBoat {
         self.log(format!("create {} from={:?}", spec.box_type, spec.from));
         Ok("bx_fake".into())
     }
-    fn exec(&self, _id: &str, command: &str, output: &mut dyn FnMut(Stream, &str)) -> Result<i32> {
+    fn exec(&self, id: &str, command: &str, output: &mut dyn FnMut(Stream, &str)) -> Result<i32> {
+        self.exec_boxes.lock().unwrap().push(id.into());
         let kind = ["boat-build/env.sh", "run-", "tar -xf", "mkdir -p '/", "mkdir -p /tmp"]
             .iter()
             .find(|k| command.contains(**k))
@@ -87,9 +89,10 @@ impl Boat for FakeBoat {
         self.log("stop".into());
         Ok(())
     }
-    fn resume(&self, _id: &str) -> Result<()> {
-        self.log("resume".into());
-        Ok(())
+    fn fork(&self, id: &str, _spec: &BoxSpec) -> Result<String> {
+        let n = self.calls().iter().filter(|c| c.starts_with("fork ")).count() + 1;
+        self.log(format!("fork {id}"));
+        Ok(format!("bx_fork{n}"))
     }
     fn save(&self, _id: &str, name: &str) -> Result<()> {
         self.log(format!("save {name}"));

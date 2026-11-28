@@ -49,6 +49,13 @@ impl Api {
             .map_err(|e| Error::new(format!("saved snapshot {name}: {e}")))
     }
 
+    /// Answers 202 once the save is accepted; see `Boat::save`.
+    pub fn save(&self, sandbox_id: &str, name: &str) -> Result<()> {
+        let body = serde_json::json!({ "sandboxId": sandbox_id, "name": name }).to_string();
+        let (status, resp) = self.call_with("POST", "/saved-snapshots", Some(&body))?;
+        check(status, &resp, name).map(drop)
+    }
+
     pub fn delete_saved(&self, name: &str) -> Result<bool> {
         match self.call("DELETE", &format!("/saved-snapshots/{name}"))? {
             (409, _) => Ok(false),
@@ -76,11 +83,19 @@ impl Api {
     }
 
     fn call(&self, method: &str, path: &str) -> Result<(u16, String)> {
+        self.call_with(method, path, None)
+    }
+
+    fn call_with(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String)> {
         let url = format!("{}{path}", self.base);
         let auth = format!("Bearer {}", self.token);
         let fail = |e: ureq::Error| Error::new(format!("boat API {path}: {e}"));
-        let mut resp = match method {
-            "DELETE" => self.with_org(self.agent.delete(&url).header("Authorization", &auth)).call(),
+        let mut resp = match (method, body) {
+            ("POST", Some(b)) => self
+                .with_org(self.agent.post(&url).header("Authorization", &auth))
+                .header("Content-Type", "application/json")
+                .send(b),
+            ("DELETE", _) => self.with_org(self.agent.delete(&url).header("Authorization", &auth)).call(),
             _ => self.with_org(self.agent.get(&url).header("Authorization", &auth)).call(),
         }
         .map_err(fail)?;
