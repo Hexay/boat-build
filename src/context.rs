@@ -1,0 +1,163 @@
+use crate::key::{KeyHasher, sha256_hex};
+use crate::{Error, Result};
+use globset::{GlobBuilder, GlobMatcher};
+use serde::Serialize;
+use std::cell::OnceCell;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+/// The build context directory, filtered by `.dockerignore` (Docker semantics: last match wins, `!` re-includes).
+pub struct Context {
+    root: PathBuf,
+    rules: Vec<Rule>,
+    files: OnceCell<Vec<String>>,
+}
+
+struct Rule {
+    path: GlobMatcher,
+    below: GlobMatcher,
+    exclude: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Digest {
+    pub hex: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+impl Context {
+    pub fn open(root: &Path) -> Result<Context> {
+        let root = root.canonicalize().map_err(|e| Error::new(format!("context {}: {e}", root.display())))?;
+        let ignore = match std::fs::read_to_string(root.join(".dockerignore")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Context { root, rules: parse_ignore(&ignore)?, files: OnceCell::new() })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn is_ignored(&self, rel: &str) -> bool {
+        self.rules.iter().fold(false, |ignored, r| {
+            if r.path.is_match(rel) || r.below.is_match(rel) { r.exclude } else { ignored }
+        })
+    }
+
+    /// Context-relative file paths matched by COPY sources, sorted and deduplicated.
+    pub fn resolve(&self, srcs: &[String]) -> Result<Vec<String>> {
+        let all = self.files()?;
+        let mut out = Vec::new();
+        for src in srcs {
+            let src = clean_src(src)?;
+            let before = out.len();
+            if src.is_empty() {
+                out.extend(all.iter().cloned());
+            } else if src.contains(['*', '?', '[']) {
+                let m = glob(&src)?;
+                out.extend(all.iter().filter(|f| ancestors(f).any(|a| m.is_match(a))).cloned());
+            } else {
+                let prefix = format!("{src}/");
+                out.extend(all.iter().filter(|f| **f == src || f.starts_with(&prefix)).cloned());
+            }
+            if out.len() == before {
+                return Err(Error::new(format!("COPY source `{src}` matches no files (after .dockerignore)")));
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    pub fn digest(&self, srcs: &[String]) -> Result<Digest> {
+        let files = self.resolve(srcs)?;
+        let mut h = KeyHasher::new("boat-build/context/v1");
+        let mut bytes = 0;
+        for rel in &files {
+            let path = self.root.join(rel);
+            let meta = std::fs::symlink_metadata(&path)?;
+            h = h.field(rel).field(format!("{:o}", meta.permissions().mode() & 0o7777));
+            h = if meta.file_type().is_symlink() {
+                h.field("link").field(std::fs::read_link(&path)?.as_os_str().as_encoded_bytes())
+            } else {
+                bytes += meta.len();
+                h.field("file").field(sha256_hex(&std::fs::read(&path)?))
+            };
+        }
+        Ok(Digest { hex: h.finish(), files: files.len(), bytes })
+    }
+
+    fn files(&self) -> Result<&Vec<String>> {
+        if let Some(f) = self.files.get() {
+            return Ok(f);
+        }
+        let can_prune = self.rules.iter().all(|r| r.exclude);
+        let mut files = Vec::new();
+        let mut walk = WalkDir::new(&self.root).follow_links(false).sort_by_file_name().into_iter();
+        while let Some(entry) = walk.next() {
+            let entry = entry.map_err(|e| Error::new(format!("reading context: {e}")))?;
+            let rel = entry.path().strip_prefix(&self.root).expect("walk stays under root");
+            let Some(rel) = rel.to_str().map(|s| s.to_string()) else {
+                return Err(Error::new(format!("non-UTF-8 path in context: {}", rel.display())));
+            };
+            if rel.is_empty() {
+                continue;
+            }
+            let ignored = self.is_ignored(&rel);
+            if entry.file_type().is_dir() {
+                if ignored && can_prune {
+                    walk.skip_current_dir();
+                }
+            } else if !ignored {
+                files.push(rel);
+            }
+        }
+        Ok(self.files.get_or_init(|| files))
+    }
+}
+
+fn parse_ignore(text: &str) -> Result<Vec<Rule>> {
+    let mut rules = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (exclude, pat) = match line.strip_prefix('!') {
+            Some(p) => (false, p.trim()),
+            None => (true, line),
+        };
+        let pat = pat.trim_start_matches("./").trim_start_matches('/').trim_end_matches('/');
+        if pat.is_empty() {
+            continue;
+        }
+        rules.push(Rule { path: glob(pat)?, below: glob(&format!("{pat}/**"))?, exclude });
+    }
+    Ok(rules)
+}
+
+fn glob(pat: &str) -> Result<GlobMatcher> {
+    GlobBuilder::new(pat)
+        .literal_separator(true)
+        .build()
+        .map(|g| g.compile_matcher())
+        .map_err(|e| Error::new(format!("bad pattern `{pat}`: {e}")))
+}
+
+/// `./a/b/` → `a/b`; `.` → ``; rejects paths that leave the context.
+fn clean_src(src: &str) -> Result<String> {
+    let mut parts = Vec::new();
+    for part in src.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(Error::new(format!("COPY source `{src}` is outside the build context"))),
+            p => parts.push(p),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// `a/b/c` → `a/b/c`, `a/b`, `a`.
+fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(rel), |p| p.rfind('/').map(|i| &p[..i]))
+}

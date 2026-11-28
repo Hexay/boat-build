@@ -1,0 +1,5 @@
+{
+  "name": "boat-build-example",
+  "private": true,
+  "scripts": { "start": "node server.js" }
+}
