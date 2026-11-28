@@ -1,8 +1,12 @@
 use boat_build::boat::Boat;
 use boat_build::boat::cli::CliBoat;
+use boat_build::build::REAP_PREFIX;
 use boat_build::cache::{self, Entry, Kind};
+use boat_build::time::{iso8601, now, unix_secs};
 use boat_build::{Result, render};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A `--no-wait` box whose helper never deleted it (see `build::hand_off`); saves are long settled by then.
+const STALE_AFTER_SECS: u64 = 3600;
 
 #[derive(clap::Args)]
 pub struct LsArgs {
@@ -57,7 +61,9 @@ pub fn prune(args: PruneArgs) -> Result<()> {
     let boat = CliBoat::new(args.org)?;
     let entries = cache::entries(&boat)?;
     let doomed = cache::prune_candidates(&entries, args.keep, args.project.as_deref());
-    if doomed.is_empty() {
+    let prefix = format!("{REAP_PREFIX}{}", args.project.as_deref().unwrap_or(""));
+    let boxes = boat.stale_boxes(&prefix, &iso8601(now().saturating_sub(STALE_AFTER_SECS)))?;
+    if doomed.is_empty() && boxes.is_empty() {
         println!("nothing to prune");
         return Ok(());
     }
@@ -74,6 +80,15 @@ pub fn prune(args: PruneArgs) -> Result<()> {
             println!("skipped {what}: a save under that name is still running");
         }
     }
+    for id in &boxes {
+        if args.dry_run {
+            println!("would delete stopped build box {id} (left by --no-wait)");
+        } else {
+            boat.delete(id)?;
+            println!("deleted stopped build box {id} (left by --no-wait)");
+            deleted += 1;
+        }
+    }
     if !args.dry_run {
         println!("{deleted} deleted; `boat-build ls` shows what is left");
     }
@@ -88,10 +103,6 @@ fn kind(e: &Entry) -> &'static str {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 fn age(e: &Entry, now: u64) -> String {
     match e.saved.created_at.as_deref().and_then(unix_secs) {
         Some(t) if now >= t => match now - t {
@@ -100,28 +111,5 @@ fn age(e: &Entry, now: u64) -> String {
             s => format!("{}d", s / 86400),
         },
         _ => "?".into(),
-    }
-}
-
-/// `2026-11-28T18:29:59.771Z` -> seconds since the epoch (UTC only, as boat sends it).
-fn unix_secs(iso: &str) -> Option<u64> {
-    let num = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    // Days from civil date (Howard Hinnant's algorithm).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-    u64::try_from(days * 86400 + hh * 3600 + mm * 60 + ss).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn iso_to_unix() {
-        assert_eq!(super::unix_secs("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(super::unix_secs("2026-11-28T18:29:59.771Z"), Some(1_795_890_599));
     }
 }

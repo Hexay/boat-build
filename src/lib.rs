@@ -14,5 +14,6 @@ pub mod secrets;
 pub mod shell;
 pub mod step;
 pub mod systemd;
+pub mod time;
 
 pub use error::{Error, Result};

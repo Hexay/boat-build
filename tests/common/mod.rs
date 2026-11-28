@@ -104,6 +104,14 @@ impl Boat for FakeBoat {
         self.log(format!("delete {id}"));
         Ok(())
     }
+    fn rename(&self, id: &str, name: &str) -> Result<()> {
+        self.log(format!("rename {id} {name}"));
+        Ok(())
+    }
+    fn stale_boxes(&self, prefix: &str, _before: &str) -> Result<Vec<String>> {
+        self.log(format!("stale_boxes {prefix}"));
+        Ok(Vec::new())
+    }
     fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>> {
         self.log(format!("list {prefix}"));
         let saved = self.saved.lock().unwrap();
@@ -202,6 +210,7 @@ pub fn opts(save: bool) -> BuildOptions {
         use_cache: true,
         checkpoint_after: Duration::from_secs(3600),
         poll: Duration::ZERO,
+        wait: true,
         secrets: Default::default(),
     }
 }

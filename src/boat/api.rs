@@ -49,6 +49,13 @@ impl Api {
             .map_err(|e| Error::new(format!("saved snapshot {name}: {e}")))
     }
 
+    pub fn stale_boxes(&self, prefix: &str, before: &str) -> Result<Vec<String>> {
+        let path = format!("/sandboxes?namePrefix={prefix}&state=archived&stoppedBefore={before}&limit=200");
+        let v = self.json("GET", &path)?.unwrap_or_default();
+        let ids = v["sandboxes"].as_array().map(Vec::as_slice).unwrap_or_default();
+        Ok(ids.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect())
+    }
+
     /// Answers 202 once the save is accepted; see `Boat::save`.
     pub fn save(&self, sandbox_id: &str, name: &str) -> Result<()> {
         let body = serde_json::json!({ "sandboxId": sandbox_id, "name": name }).to_string();

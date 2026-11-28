@@ -48,6 +48,7 @@ Windows: `irm https://raw.githubusercontent.com/Hexay/boat-build/main/install.ps
 boat-build build [DIR] -t TAG       # build, save, and point TAG at the result
 boat-build build . --dry-run        # plan, cache hits and checkpoints; starts nothing
 boat-build build . --no-save        # run every step, save nothing (works on the free trial)
+boat-build build . -t TAG --no-wait # exit once the final saves start; TAG is ready about 2 minutes later
 boat-build ls                       # tags, builds and checkpoints, with age and which tag uses each
 boat-build prune --keep 2           # delete what no tag needs, keeping the 2 newest builds per project
 ```
@@ -65,7 +66,8 @@ boat-build prune --keep 2           # delete what no tag needs, keeping the 2 ne
    it stops the box, starts saving a checkpoint from it, and carries on in a fork of it, so the build never waits
    for a checkpoint save (each takes boat about two minutes).
 4. It saves the final snapshot and the tag together, waits until boat reports every save ready, and deletes its
-   boxes. They are deleted on failure and Ctrl-C too.
+   boxes. They are deleted on failure and Ctrl-C too. With `--no-wait`, a background helper does that wait and
+   the deleting instead; `prune` deletes any stopped box it left behind after an hour.
 
 The cache is boat's own saved-snapshot list, so teammates sharing an `--org` share it.
 

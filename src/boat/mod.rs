@@ -87,6 +87,9 @@ pub trait Boat: Sync {
     /// replaces it. Boat captures late, so `id` must not change until then (docs/plan.md, S10).
     fn save(&self, id: &str, name: &str) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
+    fn rename(&self, id: &str, name: &str) -> Result<()>;
+    /// Ids of stopped boxes whose name starts with `prefix` and that stopped before `before` (ISO 8601).
+    fn stale_boxes(&self, prefix: &str, before: &str) -> Result<Vec<String>>;
     fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>>;
     fn get_saved(&self, name: &str) -> Result<Option<Saved>>;
     /// `Ok(false)` when a save under that name is still running.

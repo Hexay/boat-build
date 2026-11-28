@@ -12,6 +12,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub use save::reap;
+
+/// Boxes left to the `--no-wait` helper are renamed `<REAP_PREFIX><project>`; `prune` deletes stale ones.
+pub const REAP_PREFIX: &str = "boat-build-reap-";
+
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Ctrl-C reaches the running `boat exec` directly (same process group); we only record it so the build
@@ -38,6 +43,8 @@ pub struct BuildOptions {
     pub checkpoint_after: Duration,
     /// How often to ask whether a save is ready.
     pub poll: Duration,
+    /// False for `--no-wait`: after a successful build, start the final saves and hand the boxes off.
+    pub wait: bool,
     /// `--secret` values by id; they never enter the plan or a key.
     pub secrets: Secrets,
 }
@@ -53,8 +60,10 @@ pub enum Event<'a> {
 
 #[derive(Debug, Default)]
 pub struct Outcome {
-    /// Every name saved and confirmed ready: checkpoints, then the final snapshot, then the tag.
+    /// Every name saved: checkpoints, then the final snapshot, then the tag. Confirmed ready unless `handed_off`.
     pub saved: Vec<String>,
+    /// `--no-wait`: boxes whose saves are still running; the caller must `reap` them.
+    pub handed_off: Vec<String>,
     pub kept_box: Option<String>,
     /// Steps after FROM taken from the cache.
     pub cached_steps: usize,
@@ -122,6 +131,16 @@ pub fn build(
     if result.is_ok() && opts.save {
         let fin = (!done).then(|| plan.final_snapshot());
         result = run.save_final(fin.into_iter().chain(opts.tag.as_deref()), log);
+    }
+    if result.is_ok() && opts.save && !opts.wait {
+        match boxes.hand_off(&format!("{REAP_PREFIX}{}", plan.project)) {
+            Ok(ids) => {
+                outcome.saved = run.saves;
+                outcome.handed_off = ids;
+                return Ok(outcome);
+            }
+            Err(e) => log(Event::Info(format!("could not hand the boxes off ({e}); waiting instead"))),
+        }
     }
     // Wait even after a failure, so checkpoints taken before it serve the next build.
     let waited = if interrupted() { Ok(()) } else { run.wait_ready(log) };
