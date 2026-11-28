@@ -19,7 +19,9 @@ impl Api {
     /// `BOAT_API_KEY` (+ optional `BOAT_API_URL`), else the CLI login in `~/.config/ascii/boat/config.json`.
     pub fn discover(org: Option<String>) -> Result<Api> {
         let (url, token) = match std::env::var("BOAT_API_KEY") {
-            Ok(key) if !key.is_empty() => (std::env::var("BOAT_API_URL").unwrap_or_else(|_| "https://boat.dev".into()), key),
+            Ok(key) if !key.is_empty() => {
+                (std::env::var("BOAT_API_URL").unwrap_or_else(|_| "https://boat.dev".into()), key)
+            }
             _ => cli_login()?,
         };
         let agent = ureq::Agent::config_builder()
@@ -42,7 +44,9 @@ impl Api {
 
     pub fn get_saved(&self, name: &str) -> Result<Option<Saved>> {
         let Some(v) = self.json("GET", &format!("/saved-snapshots/{name}"))? else { return Ok(None) };
-        serde_json::from_value(v["snapshot"].clone()).map(Some).map_err(|e| Error::new(format!("saved snapshot {name}: {e}")))
+        serde_json::from_value(v["snapshot"].clone())
+            .map(Some)
+            .map_err(|e| Error::new(format!("saved snapshot {name}: {e}")))
     }
 
     pub fn delete_saved(&self, name: &str) -> Result<bool> {

@@ -4,7 +4,8 @@ use common::*;
 use std::time::Duration;
 
 /// Steps: 0 FROM, 1 WORKDIR, 2 COPY, 3 RUN (forced checkpoint), 4 RUN, 5 CMD (final).
-const CP: &str = "FROM boat\nWORKDIR /srv/app\nCOPY src/ ./\nRUN make\n# boat: checkpoint\nRUN make test\nCMD [\"./app\"]\n";
+const CP: &str =
+    "FROM boat\nWORKDIR /srv/app\nCOPY src/ ./\nRUN make\n# boat: checkpoint\nRUN make test\nCMD [\"./app\"]\n";
 
 fn after<'a>(calls: &'a [String], prefix: &str) -> &'a [String] {
     let i = calls.iter().position(|c| c.starts_with(prefix)).unwrap_or_else(|| panic!("no `{prefix}` in {calls:?}"));
@@ -19,7 +20,13 @@ fn forced_checkpoint_stops_saves_and_resumes() {
     let calls = boat.calls();
     assert_eq!(
         after(&calls, "exec run-")[..5],
-        ["exec run-".to_string(), "stop".into(), format!("save {}", n[3]), "resume".into(), "exec mkdir -p /tmp".into()]
+        [
+            "exec run-".to_string(),
+            "stop".into(),
+            format!("save {}", n[3]),
+            "resume".into(),
+            "exec mkdir -p /tmp".into()
+        ]
     );
     assert_eq!(out.saved, vec![n[3].clone(), n[5].clone(), "demo".into()]);
 }

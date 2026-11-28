@@ -176,4 +176,7 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
    the file API, with no machine. Prune keeps every tag's chain and the `--keep N` newest finals per project (with
    their chains), and never touches a save in progress. **Decision change:** no automatic prune after each build,
    because it could delete a teammate's fresh checkpoints in the same project before their final is saved.
-7. M6: README, release v0.1.0.
+7. M6: README, release v0.1.0. **README, CI, release workflow, npm packages and installers written 2026-11-28**,
+   checked locally (stub npm build, offline smoke). Not released: making the repo public, the `v0.1.0` tag and npm
+   trusted publishing (each package must list this repo + `release.yml` on npmjs.com) wait for the user.
+   `install.sh` installs into `~/.local/bin` rather than running once like estimate's.

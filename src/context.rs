@@ -43,9 +43,12 @@ impl Context {
     }
 
     pub fn is_ignored(&self, rel: &str) -> bool {
-        self.rules.iter().fold(false, |ignored, r| {
-            if r.path.is_match(rel) || r.below.is_match(rel) { r.exclude } else { ignored }
-        })
+        self.rules.iter().fold(
+            false,
+            |ignored, r| {
+                if r.path.is_match(rel) || r.below.is_match(rel) { r.exclude } else { ignored }
+            },
+        )
     }
 
     /// Context-relative file paths matched by COPY sources, sorted and deduplicated.
@@ -95,7 +98,8 @@ impl Context {
                     None
                 };
                 let Some(anchor) = anchor else { continue };
-                let rel = if anchor == f { f.rsplit('/').next().unwrap() } else { f[anchor.len()..].trim_start_matches('/') };
+                let rel =
+                    if anchor == f { f.rsplit('/').next().unwrap() } else { f[anchor.len()..].trim_start_matches('/') };
                 mapped.push((f.clone(), format!("{dir}/{rel}")));
             }
             if mapped.is_empty() {

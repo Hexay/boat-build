@@ -28,10 +28,7 @@ fn dockerignore_last_match_wins() {
         ("src/deep.log", "nested logs are not matched by *.log"),
     ]);
     let ctx = Context::open(dir.path()).unwrap();
-    assert_eq!(
-        ctx.resolve(&srcs(&["."])).unwrap(),
-        vec![".dockerignore", "keep.log", "src/a.rs", "src/deep.log"]
-    );
+    assert_eq!(ctx.resolve(&srcs(&["."])).unwrap(), vec![".dockerignore", "keep.log", "src/a.rs", "src/deep.log"]);
 }
 
 #[test]

@@ -31,7 +31,10 @@ fn copy_destinations_follow_docker() {
         map(&c, &["src"], "/app"),
         vec![("src/sub/y.rs".into(), "/app/sub/y.rs".into()), ("src/x.rs".into(), "/app/x.rs".into())]
     );
-    assert_eq!(map(&c, &["*.txt"], "/t/"), vec![("a.txt".into(), "/t/a.txt".into()), ("b.txt".into(), "/t/b.txt".into())]);
+    assert_eq!(
+        map(&c, &["*.txt"], "/t/"),
+        vec![("a.txt".into(), "/t/a.txt".into()), ("b.txt".into(), "/t/b.txt".into())]
+    );
     assert_eq!(map(&c, &["s*"], "/g/").len(), 2, "a glob matching a dir copies its contents");
     assert_eq!(map(&c, &["src/x.rs"], "/"), vec![("src/x.rs".into(), "/x.rs".into())]);
     let srcs = vec!["a.txt".to_string(), "b.txt".to_string()];

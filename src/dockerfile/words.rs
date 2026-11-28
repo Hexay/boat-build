@@ -192,10 +192,34 @@ fn braced(body: &str, vars: Vars) -> Result<String> {
     let non_empty = val.as_deref().is_some_and(|v| !v.is_empty());
     Ok(match rest {
         "" => val.unwrap_or_default(),
-        _ if rest.starts_with(":-") => if non_empty { val.unwrap() } else { alt(&rest[2..])? },
-        _ if rest.starts_with(":+") => if non_empty { alt(&rest[2..])? } else { String::new() },
-        _ if rest.starts_with('-') => if set { val.unwrap() } else { alt(&rest[1..])? },
-        _ if rest.starts_with('+') => if set { alt(&rest[1..])? } else { String::new() },
+        _ if rest.starts_with(":-") => {
+            if non_empty {
+                val.unwrap()
+            } else {
+                alt(&rest[2..])?
+            }
+        }
+        _ if rest.starts_with(":+") => {
+            if non_empty {
+                alt(&rest[2..])?
+            } else {
+                String::new()
+            }
+        }
+        _ if rest.starts_with('-') => {
+            if set {
+                val.unwrap()
+            } else {
+                alt(&rest[1..])?
+            }
+        }
+        _ if rest.starts_with('+') => {
+            if set {
+                alt(&rest[1..])?
+            } else {
+                String::new()
+            }
+        }
         _ => return Err(Error::new(format!("unsupported substitution `${{{body}}}`"))),
     })
 }

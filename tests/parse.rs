@@ -54,7 +54,8 @@ fn run_forms_and_secret_mounts() {
     assert_eq!(cmd, &CmdForm::Shell("npm ci".into()));
     assert_eq!(secrets[0].id, "npm");
     assert_eq!(secrets[0].target, "/root/.npmrc");
-    let Instr::Run { secrets, .. } = &instrs("FROM boat\nRUN --mount=type=secret,target=/run/secrets/tok cat x")[1] else {
+    let Instr::Run { secrets, .. } = &instrs("FROM boat\nRUN --mount=type=secret,target=/run/secrets/tok cat x")[1]
+    else {
         panic!()
     };
     assert_eq!((secrets[0].id.as_str(), secrets[0].required), ("tok", false));

@@ -143,14 +143,18 @@ impl Boat for CliBoat {
         let events = self.run_json(&["stop", id])?;
         let last = events.last().cloned().unwrap_or_default();
         let op = &last["operation"];
-        let Some(stop_id) = op["id"].as_str() else { return Err(Error::new(format!("boat stop {id}: no operation id"))) };
+        let Some(stop_id) = op["id"].as_str() else {
+            return Err(Error::new(format!("boat stop {id}: no operation id")));
+        };
         let deadline = std::time::Instant::now() + STOP_TIMEOUT;
         let mut status = op["status"].as_str().unwrap_or("pending").to_string();
         loop {
             match status.as_str() {
                 "completed" => return Ok(()),
                 "pending" | "failing" if std::time::Instant::now() < deadline => {}
-                "pending" | "failing" => return Err(Error::new(format!("boat stop {id}: still {status} after 15 min"))),
+                "pending" | "failing" => {
+                    return Err(Error::new(format!("boat stop {id}: still {status} after 15 min")));
+                }
                 s => return Err(Error::new(format!("boat stop {id}: the stop ended as {s}"))),
             }
             std::thread::sleep(std::time::Duration::from_secs(2));

@@ -31,7 +31,9 @@ pub fn parse(src: &str) -> Result<Dockerfile> {
                 continue;
             }
             (Instr::From(_), false) => seen_from = true,
-            (Instr::From(_), true) => return Err(Error::at(line, "multi-stage builds are not supported (second FROM)")),
+            (Instr::From(_), true) => {
+                return Err(Error::at(line, "multi-stage builds are not supported (second FROM)"));
+            }
             (_, false) => return Err(Error::at(line, format!("{kw} before FROM; the first step must be FROM"))),
             _ => {}
         }
@@ -231,7 +233,10 @@ fn cmd_form(rest: &str) -> Result<CmdForm> {
 fn reject_heredoc(s: &str) -> Result<()> {
     let last = s.split_whitespace().last().unwrap_or("");
     let is_marker = |w: &str| {
-        w.strip_prefix("<<").map(|m| m.trim_start_matches('-').trim_matches(['"', '\'']).chars().all(|c| c.is_alphanumeric() || c == '_'))
+        w.strip_prefix("<<")
+            .map(|m| {
+                m.trim_start_matches('-').trim_matches(['"', '\'']).chars().all(|c| c.is_alphanumeric() || c == '_')
+            })
             .is_some_and(|ok| ok && w.len() > 2)
     };
     if s.trim_start().starts_with("<<") || is_marker(last) {
