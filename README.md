@@ -1,9 +1,14 @@
 # boat-build
 
-Build [boat](https://boat.dev) saved snapshots from a Dockerfile, with a Docker-style step cache.
+**Dockerfile builds for [boat](https://boat.dev).** Write a Dockerfile, get a saved snapshot that every new box
+starts from, with a Docker-style step cache so rebuilds only redo what changed.
 
-boat runs full Linux VMs from one base image and has no Dockerfile builds. Its manual recipe is to set up a
-box, `boat snapshot` it, and `boat new --from` the name. boat-build turns that recipe into a file:
+![boat-build rebuilding an app after an edit, then booting a box from the result](docs/demo.gif)
+
+boat runs full Linux VMs from a single base image. Customising it by hand means setting up a box, `boat snapshot`
+it, and `boat new --from` the name. boat-build turns that into a file you can commit.
+
+## Quick start
 
 ```dockerfile
 # Dockerfile.boat
@@ -19,90 +24,87 @@ CMD ["node", "server.js"]
 
 ```sh
 boat-build build . -t myapp --secret id=npm,src=$HOME/.npmrc
-boat new --from myapp          # every box starts with the result, and runs CMD on boot
+boat new --from myapp       # boots with everything installed, and runs CMD as a service
 ```
 
-Unofficial; MIT. It only uses boat's public CLI and API.
+Change a file and build again: steps before the change come from the cache. Nothing changed means nothing runs
+and no box starts.
 
 ## Install
 
-Needs the [boat CLI](https://docs.boat.dev), logged in (`boat login`) or with `BOAT_API_KEY` set.
+You need the [boat CLI](https://docs.boat.dev), logged in (`boat login`) or with `BOAT_API_KEY` set.
 
 ```sh
-npm i -g boat-build            # or: npx boat-build build .
+npm i -g boat-build                 # or: npx boat-build build .
 curl -fsSL https://raw.githubusercontent.com/Hexay/boat-build/main/install.sh | sh
 cargo install --git https://github.com/Hexay/boat-build
 ```
 
-Windows: `irm https://raw.githubusercontent.com/Hexay/boat-build/main/install.ps1 | iex`.
+Windows: `irm https://raw.githubusercontent.com/Hexay/boat-build/main/install.ps1 | iex`
 
-## How a build works
+## Commands
 
-1. boat-build parses the Dockerfile and gives every step a cache key, chained like Docker's: a step's key covers
-   the step and everything before it. COPY keys cover the files' contents and modes, after `.dockerignore`.
-2. It looks for the longest prefix already saved as `bb-<project>-<key>` and starts one build box from it
-   (`--no-env --no-monitoring`, so none of your boat secrets or repos are on it).
-3. It runs the remaining steps with live output. After a step slower than `--checkpoint-after` (60 s), or one
-   followed by `# boat: checkpoint`, it stops the box, saves a checkpoint and resumes; a warm resume takes about
-   a second and counts as no new start.
-4. At the end it saves the final snapshot, and the tag if you gave `-t`, waits until boat reports them ready, and
-   deletes the box. The box is deleted on failure and Ctrl-C too.
+```sh
+boat-build build [DIR] -t TAG       # build, save, and point TAG at the result
+boat-build build . --dry-run        # plan, cache hits and checkpoints; starts nothing
+boat-build build . --no-save        # run every step, save nothing (works on the free trial)
+boat-build ls                       # tags, builds and checkpoints, with age and which tag uses each
+boat-build prune --keep 2           # delete what no tag needs, keeping the 2 newest builds per project
+```
 
-A rebuild with nothing changed starts no box at all (or one, only to save the tag). The cache lives in boat's own
-saved-snapshot list, so teammates in an `--org` share it.
+`boat-build <command> --help` lists every flag (`-f`, `--build-arg`, `--secret`, `--org`, `--keep-box`,
+`--no-cache`, `--checkpoint-after`, …).
 
-`--dry-run` shows the plan, the keys, which steps are cached and where checkpoints go, without starting
-anything. `--no-save` runs every step and saves nothing, which works on the free trial and is the way to check
-a Dockerfile.
+## How it works
+
+1. Every step gets a cache key that covers it and everything before it. COPY keys cover file contents and modes,
+   after `.dockerignore`.
+2. boat-build finds the longest prefix already saved as `bb-<project>-<key>` and starts one build box from it, with
+   `--no-env --no-monitoring` so none of your boat secrets or repos are on it.
+3. It runs the remaining steps with live output. After a slow step (over 60 s) or one marked `# boat: checkpoint`,
+   it stops the box, saves a checkpoint and resumes it, which takes about a second.
+4. It saves the final snapshot and the tag, waits until boat reports them ready, and deletes the box. The box is
+   deleted on failure and Ctrl-C too.
+
+The cache is boat's own saved-snapshot list, so teammates sharing an `--org` share it.
 
 ## Dockerfile support
 
-| | |
+| Instruction | Notes |
 |---|---|
-| `FROM boat`, `FROM boat:<saved-snapshot>` | Building on a saved snapshot keys on its artifact id, so re-saving the base invalidates the cache |
-| `RUN` | Shell form via `/bin/sh -c`, exec form as argv, as the current `USER` (root by default) |
-| `RUN --mount=type=secret` | `id`, `target`, `env`, `required`; values from `--secret id=X,env=VAR` or `id=X,src=PATH` |
-| `COPY`, `ADD` (local files) | `--chown`, `--chmod`, globs, Docker's destination rules, `.dockerignore` |
-| `ENV`, `ARG`, `WORKDIR`, `USER` | Docker's variable expansion; `--build-arg`; a new `WORKDIR` belongs to the current `USER` |
-| `CMD`, `ENTRYPOINT` | An enabled `boat-build-start.service` that runs on every boot, as the final `USER`, with `Restart=on-failure` |
+| `FROM boat`, `FROM boat:<snapshot>` | Building on a saved snapshot keys on its id, so re-saving the base invalidates the cache |
+| `RUN` | Shell or exec form, as the current `USER` (root by default) |
+| `RUN --mount=type=secret` | `id`, `target`, `env`, `required`; values from `--secret id=X,src=PATH` or `id=X,env=VAR` |
+| `COPY`, `ADD` (local files) | `--chown`, `--chmod`, globs, Docker's destination rules |
+| `ENV`, `ARG`, `WORKDIR`, `USER` | Docker's variable expansion and `--build-arg`; a new `WORKDIR` belongs to the current `USER` |
+| `CMD`, `ENTRYPOINT` | Become `boat-build-start.service`, started on every boot as the final `USER`, restarted on failure |
 | Skipped with a warning | `EXPOSE`, `VOLUME`, `LABEL`, `HEALTHCHECK`, `STOPSIGNAL`, `SHELL`, `--mount=type=cache` |
-| Errors | Multi-stage builds, `COPY --from`, `ADD <url>`, `ADD` of an archive, other `FROM` images, heredocs, the `escape` directive |
-
-Secrets are uploaded to RAM on the box and bind-mounted at their target in a private mount namespace for that one
-step. They never appear on a command line, in a cache key or on the box's disk, so no snapshot holds them, unless
-your own step writes one to a file. Printing one is safe: boat records every exec's output under
-`~/.ascii/processes`, and boat-build deletes the build's records before each save.
+| Not supported | Multi-stage builds, `COPY --from`, `ADD <url>` or archives, other base images, heredocs |
 
 The final `ENV` is also written to `/etc/profile.d`, and `/etc/boat-build/manifest.json` records the build.
 
-## Managing the cache
+## Secrets
 
-```sh
-boat-build ls                  # tags, finished builds and checkpoints, with age, size, and which tag uses each
-boat-build prune --dry-run     # what would go
-boat-build prune --keep 2      # keep everything a tag needs plus the 2 newest builds per project
-```
-
-Each saved snapshot beyond your plan's included ones costs $0.056 a day (boat's price); `ls` shows the total.
-`prune` never touches a save in progress, but run it when no teammate is mid-build in the same project: their
-fresh checkpoints belong to no finished build yet.
+Secret values go to RAM on the build box and are bind-mounted at their target for that one step only. They never
+reach a command line, a cache key or the disk, so no snapshot contains them unless your step writes one to a file.
+Printing one is fine too: boat keeps every command's output under `~/.ascii/processes`, and boat-build deletes the
+build's records before each save.
 
 ## Things to know
 
-- **The free trial cannot save snapshots** (`trial_saved_snapshots_not_allowed`). Use `--no-save` there.
-- Snapshots keep `/home`, `/etc`, `/usr`, `/opt`, `/root`, `/srv`, `/var` and new top-level folders, but not
-  `/tmp` or `~/.cache`. Install into kept paths.
-- boat's base image puts its own tools ahead of apt's on login shells' `PATH`. RUN steps and the CMD service use
-  the standard `PATH`, so they see what you install; your interactive shell may still run boat's copy (for
-  example its Node 24 over an apt Node 22). Use absolute paths, or set `ENV PATH`.
-- `--pull` and `--no-cache` rebuild every step and replace the cached names. Without them, cached steps keep the
-  base image they were built on, as in Docker.
-- Every build counts one machine start against boat's rate limit; checkpoint resumes do not.
+- **The free trial can't save snapshots.** Use `--no-save` there to check a Dockerfile.
+- Snapshots keep `/home`, `/etc`, `/usr`, `/opt`, `/root`, `/srv`, `/var` and new top-level folders, not `/tmp` or
+  `~/.cache`. Install into kept paths.
+- boat's base image puts its own tools first on a login shell's `PATH`. RUN steps and the CMD service use the
+  standard `PATH`, but your interactive shell may still pick boat's copy (say, its Node 24 over your Node 22). Use
+  absolute paths or set `ENV PATH`.
+- Cached steps keep the base image they were built on, as in Docker. `--pull` or `--no-cache` rebuilds everything.
+- Each saved snapshot past your plan's included ones costs $0.056 a day; `boat-build ls` shows the total. Don't
+  `prune` while a teammate is mid-build in the same project: their new checkpoints don't belong to a build yet.
+- Every build counts as one machine start toward boat's rate limit; checkpoint resumes don't.
 
 ## Status
 
-v0.1. Parsing, planning, every boat call and the cache logic are covered by tests against a fake boat. Live on boat:
-a cold build with a checkpoint (~8 min for `examples/node-app`), an unchanged rebuild (1 s, no box), a rebuild from
-the checkpoint after an edit, boxes from the tag running the CMD service, `ls`/`prune`, and a step that prints its
-secret leaving no trace in the checkpoint or the tag. Please open an issue with the output if something misbehaves.
-Design notes and the experiments behind them: [docs/plan.md](docs/plan.md).
+v0.1, unofficial and MIT-licensed; it only uses boat's public CLI and API. Tested against a fake boat in CI and
+live on boat: cold builds with checkpoints, cached and partial rebuilds, the CMD service, `ls`/`prune`, and secrets
+leaving no trace in snapshots. Design notes and experiments: [docs/plan.md](docs/plan.md). Issues welcome.
