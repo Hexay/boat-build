@@ -63,11 +63,11 @@ if os.environ.get("REC_SETUP"):
 for i, cmd in enumerate(cmds):
     emit("\x1b[1;32m$\x1b[0m ", 0.4 if i else 0.2)
     for ch in cmd:
-        emit(ch, random.uniform(0.02, 0.045))
-    emit("\r\n", 0.25)
+        emit(ch, random.uniform(0.008, 0.016))
+    emit("\r\n", 0.1)
     send(cmd)
     read_until_done(record=True)
-    emit("", 0.9)
+    emit("", 0.3)
 emit("\x1b[1;32m$\x1b[0m ", 0.3)
 emit("", 2.5)
 os.write(fd, b"exit\n")
