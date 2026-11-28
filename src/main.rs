@@ -1,10 +1,15 @@
+use boat_build::boat::Stream;
+use boat_build::boat::cli::CliBoat;
+use boat_build::build::{self, BuildOptions, Event};
 use boat_build::context::Context;
 use boat_build::plan::{self, Options, project_slug};
 use boat_build::{Error, Result, dockerfile, render};
 use clap::{Parser, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 /// Build boat.dev saved snapshots from a Dockerfile, with a step cache. Unofficial.
 #[derive(Parser)]
@@ -59,9 +64,15 @@ struct BuildArgs {
     /// Print the plan without touching boat
     #[arg(long)]
     dry_run: bool,
-    /// Print the plan as JSON (with --dry-run)
-    #[arg(long, requires = "dry_run")]
+    /// Print the plan as JSON (implies --dry-run)
+    #[arg(long)]
     json: bool,
+    /// Run every step, then delete the box without saving (checks a Dockerfile; works on the free trial)
+    #[arg(long, conflicts_with = "dry_run")]
+    no_save: bool,
+    /// Keep the build box afterwards and print its id, for debugging
+    #[arg(long, conflicts_with = "dry_run")]
+    keep_box: bool,
 }
 
 fn main() -> ExitCode {
@@ -98,15 +109,58 @@ fn build(args: BuildArgs) -> Result<()> {
         snapshot_identity: None,
     };
     let plan = plan::plan(&df, &ctx, &opts).map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
-    if !args.dry_run {
-        return Err(Error::new("building arrives in milestone M2; use --dry-run to see the plan"));
-    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&plan).map_err(|e| Error::new(e.to_string()))?);
-    } else {
+        return Ok(());
+    }
+    if args.dry_run {
         print!("{}", render::text(&plan, args.checkpoint_after, args.tag.as_deref()));
+        return Ok(());
+    }
+    for w in &plan.warnings {
+        eprintln!("boat-build: warning: {w}");
+    }
+    build::install_interrupt_handler();
+    let boat = CliBoat::new(args.org.clone());
+    let build_opts = BuildOptions {
+        box_type: args.box_type,
+        ttl_secs: BUILD_TTL_SECS,
+        keepalive: Duration::from_secs(15 * 60),
+        save: !args.no_save,
+        keep_box: args.keep_box,
+        tag: args.tag.clone(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    };
+    let started = Instant::now();
+    let outcome = build::build(&plan, &ctx, &boat, &build_opts, &mut print_event)?;
+    eprintln!("boat-build: done in {:.0}s", started.elapsed().as_secs_f64());
+    match outcome.saved.last() {
+        Some(name) => println!("saved {}; start a box with: boat new --from {name}", outcome.saved.join(", ")),
+        None => println!("all steps succeeded (--no-save: nothing saved)"),
+    }
+    if let Some(id) = outcome.kept_box {
+        println!("build box kept: {id} (delete it with `boat delete {id} --yes`)");
     }
     Ok(())
+}
+
+/// 2 h is the free-trial maximum; the keepalive renews it while steps run.
+const BUILD_TTL_SECS: u64 = 7200;
+
+fn print_event(event: Event) {
+    match event {
+        Event::Info(msg) => eprintln!("boat-build: {msg}"),
+        Event::Step { index, total, source } => {
+            eprintln!("\n[{index}/{}] {}", total - 1, source.split_whitespace().collect::<Vec<_>>().join(" "))
+        }
+        Event::Output(Stream::Stdout, data) => {
+            print!("{data}");
+            let _ = std::io::stdout().flush();
+        }
+        Event::Output(Stream::Stderr, data) => eprint!("{data}"),
+        Event::StepDone { secs, .. } if secs >= 1.0 => eprintln!("  ({secs:.1}s)"),
+        Event::StepDone { .. } => {}
+    }
 }
 
 fn dockerfile_path(context: &Path, file: Option<&Path>) -> Result<PathBuf> {

@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const KEY_VERSION: &str = "boat-build/v1";
+const BASE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -87,8 +88,13 @@ struct State {
 }
 
 impl State {
+    /// ENV, then ARG, then the base image's PATH, so `ENV PATH=/x:$PATH` works as in Docker.
     fn lookup(&self, name: &str) -> Option<String> {
-        self.env.get(name).cloned().or_else(|| self.args.get(name).cloned().flatten())
+        self.env
+            .get(name)
+            .cloned()
+            .or_else(|| self.args.get(name).cloned().flatten())
+            .or_else(|| (name == "PATH").then(|| BASE_PATH.to_string()))
     }
     fn word(&self, raw: &str) -> Result<String> {
         word(raw, Some(&|n: &str| self.lookup(n)))

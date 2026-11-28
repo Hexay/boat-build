@@ -73,6 +73,45 @@ impl Context {
         Ok(out)
     }
 
+    /// (context path, absolute destination) per file, with Docker's COPY rules: a directory source copies its
+    /// contents; a lone file source with a destination not ending in `/` is renamed to the destination.
+    pub fn copy_map(&self, srcs: &[String], dest: &str) -> Result<Vec<(String, String)>> {
+        let into_dir = dest.ends_with('/');
+        let dir = dest.trim_end_matches('/');
+        let all = self.files()?;
+        let mut out = Vec::new();
+        for raw in srcs {
+            let src = clean_src(raw)?;
+            let mut mapped: Vec<(String, String)> = Vec::new();
+            for f in all {
+                let anchor = if src.is_empty() {
+                    Some("")
+                } else if src.contains(['*', '?', '[']) {
+                    let m = glob(&src)?;
+                    ancestors(f).collect::<Vec<_>>().into_iter().rev().find(|a| m.is_match(a))
+                } else if *f == src || f.starts_with(&format!("{src}/")) {
+                    Some(src.as_str())
+                } else {
+                    None
+                };
+                let Some(anchor) = anchor else { continue };
+                let rel = if anchor == f { f.rsplit('/').next().unwrap() } else { f[anchor.len()..].trim_start_matches('/') };
+                mapped.push((f.clone(), format!("{dir}/{rel}")));
+            }
+            if mapped.is_empty() {
+                return Err(Error::new(format!("COPY source `{src}` matches no files (after .dockerignore)")));
+            }
+            let single_file = mapped.len() == 1 && mapped[0].0 == src;
+            if single_file && srcs.len() == 1 && !into_dir {
+                mapped[0].1 = dir.to_string();
+            } else if !into_dir && (srcs.len() > 1 || src.contains(['*', '?', '['])) {
+                return Err(Error::new("COPY with several sources or a glob needs a destination ending in `/`"));
+            }
+            out.extend(mapped);
+        }
+        Ok(out)
+    }
+
     pub fn digest(&self, srcs: &[String]) -> Result<Digest> {
         let files = self.resolve(srcs)?;
         let mut h = KeyHasher::new("boat-build/context/v1");

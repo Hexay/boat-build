@@ -98,6 +98,9 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 - A fork of a running box can miss writes since the last automatic snapshot (lifecycle audit), so
   checkpoints stop the box first (see Spike results).
 - Saved snapshots are not available on the free trial (`403 trial_saved_snapshots_not_allowed`).
+- boat's base image ships its own tools ahead of apt's on login-shell `PATH`. After `apt-get install nodejs` (22),
+  `node --version` in a login shell still printed v24. Say so in the README; use absolute paths or set PATH.
+- `boat exec` runs as `user` with passwordless sudo, so step scripts use `sudo -H -u <USER>`, and root is the default as in Docker.
 - Every build costs one start, plus one per resume. Trial accounts are capped at 2 h TTL and get no `large`.
 - `boat exec` doesn't count as activity, so the build box's TTL must be extended explicitly.
 - Secrets: process monitoring records command lines, so secrets never appear on one, and `--no-monitoring`
@@ -139,7 +142,8 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 
 1. M0: spikes S1–S6, then update this plan.
 2. M1: parser, plan and `--dry-run`, with no boat calls. **Done 2026-11-28**: `cargo test`, `examples/node-app`.
-3. M2: `build` without cache, and cleanup.
+3. M2: `build` without cache, and cleanup. **Done 2026-11-28.** Added `--no-save` (runs every step, saves nothing;
+   works on the trial) and `--keep-box`. Live-tested on `examples/node-app` with `--no-save`.
 4. M3: checkpoints, cache lookup, tags.
 5. M4: secrets, CMD unit.
 6. M5: `ls`, `prune`.
