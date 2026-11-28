@@ -28,10 +28,7 @@ fn dockerignore_last_match_wins() {
         ("src/deep.log", "nested logs are not matched by *.log"),
     ]);
     let ctx = Context::open(dir.path()).unwrap();
-    assert_eq!(
-        ctx.resolve(&srcs(&["."])).unwrap(),
-        vec![".dockerignore", "keep.log", "src/a.rs", "src/deep.log"]
-    );
+    assert_eq!(ctx.resolve(&srcs(&["."])).unwrap(), vec![".dockerignore", "keep.log", "src/a.rs", "src/deep.log"]);
 }
 
 #[test]
@@ -57,8 +54,9 @@ fn digest_tracks_content_mode_and_path() {
     let d1 = ctx().digest(&srcs(&["a"])).unwrap();
     assert_ne!(d1.hex, d0.hex, "content change");
 
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir.path().join("a/y"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut perms = fs::metadata(dir.path().join("a/y")).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(dir.path().join("a/y"), perms).unwrap();
     assert_ne!(ctx().digest(&srcs(&["a"])).unwrap().hex, d1.hex, "mode change");
 
     fs::rename(dir.path().join("a/x"), dir.path().join("a/z")).unwrap();
@@ -67,6 +65,7 @@ fn digest_tracks_content_mode_and_path() {
     assert_ne!(d3.hex, d1.hex, "rename");
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinks_hash_their_target_not_the_file() {
     let dir = tree(&[("real", "content")]);

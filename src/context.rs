@@ -3,9 +3,21 @@ use crate::{Error, Result};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
 use std::cell::OnceCell;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
+
+#[cfg(unix)]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
+}
+
+/// Windows has no permission bits: files hash as 0644 (0444 if read-only), so keys differ from a Unix checkout of
+/// the same tree, and COPY drops the executable bit (use `--chmod`).
+#[cfg(not(unix))]
+fn mode(meta: &std::fs::Metadata) -> u32 {
+    if meta.permissions().readonly() { 0o444 } else { 0o644 }
+}
 
 /// The build context directory, filtered by `.dockerignore` (Docker semantics: last match wins, `!` re-includes).
 pub struct Context {
@@ -43,9 +55,12 @@ impl Context {
     }
 
     pub fn is_ignored(&self, rel: &str) -> bool {
-        self.rules.iter().fold(false, |ignored, r| {
-            if r.path.is_match(rel) || r.below.is_match(rel) { r.exclude } else { ignored }
-        })
+        self.rules.iter().fold(
+            false,
+            |ignored, r| {
+                if r.path.is_match(rel) || r.below.is_match(rel) { r.exclude } else { ignored }
+            },
+        )
     }
 
     /// Context-relative file paths matched by COPY sources, sorted and deduplicated.
@@ -73,6 +88,46 @@ impl Context {
         Ok(out)
     }
 
+    /// (context path, absolute destination) per file, with Docker's COPY rules: a directory source copies its
+    /// contents; a lone file source with a destination not ending in `/` is renamed to the destination.
+    pub fn copy_map(&self, srcs: &[String], dest: &str) -> Result<Vec<(String, String)>> {
+        let into_dir = dest.ends_with('/');
+        let dir = dest.trim_end_matches('/');
+        let all = self.files()?;
+        let mut out = Vec::new();
+        for raw in srcs {
+            let src = clean_src(raw)?;
+            let mut mapped: Vec<(String, String)> = Vec::new();
+            for f in all {
+                let anchor = if src.is_empty() {
+                    Some("")
+                } else if src.contains(['*', '?', '[']) {
+                    let m = glob(&src)?;
+                    ancestors(f).collect::<Vec<_>>().into_iter().rev().find(|a| m.is_match(a))
+                } else if *f == src || f.starts_with(&format!("{src}/")) {
+                    Some(src.as_str())
+                } else {
+                    None
+                };
+                let Some(anchor) = anchor else { continue };
+                let rel =
+                    if anchor == f { f.rsplit('/').next().unwrap() } else { f[anchor.len()..].trim_start_matches('/') };
+                mapped.push((f.clone(), format!("{dir}/{rel}")));
+            }
+            if mapped.is_empty() {
+                return Err(Error::new(format!("COPY source `{src}` matches no files (after .dockerignore)")));
+            }
+            let single_file = mapped.len() == 1 && mapped[0].0 == src;
+            if single_file && srcs.len() == 1 && !into_dir {
+                mapped[0].1 = dir.to_string();
+            } else if !into_dir && (srcs.len() > 1 || src.contains(['*', '?', '['])) {
+                return Err(Error::new("COPY with several sources or a glob needs a destination ending in `/`"));
+            }
+            out.extend(mapped);
+        }
+        Ok(out)
+    }
+
     pub fn digest(&self, srcs: &[String]) -> Result<Digest> {
         let files = self.resolve(srcs)?;
         let mut h = KeyHasher::new("boat-build/context/v1");
@@ -80,7 +135,7 @@ impl Context {
         for rel in &files {
             let path = self.root.join(rel);
             let meta = std::fs::symlink_metadata(&path)?;
-            h = h.field(rel).field(format!("{:o}", meta.permissions().mode() & 0o7777));
+            h = h.field(rel).field(format!("{:o}", mode(&meta)));
             h = if meta.file_type().is_symlink() {
                 h.field("link").field(std::fs::read_link(&path)?.as_os_str().as_encoded_bytes())
             } else {
@@ -101,7 +156,9 @@ impl Context {
         while let Some(entry) = walk.next() {
             let entry = entry.map_err(|e| Error::new(format!("reading context: {e}")))?;
             let rel = entry.path().strip_prefix(&self.root).expect("walk stays under root");
-            let Some(rel) = rel.to_str().map(|s| s.to_string()) else {
+            // Joined with `/` on every OS: matching, keys and tar paths all use Docker's separator.
+            let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+            let Some(rel) = parts.map(|p| p.join("/")) else {
                 return Err(Error::new(format!("non-UTF-8 path in context: {}", rel.display())));
             };
             if rel.is_empty() {

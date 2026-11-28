@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - name: offline dry run of the example (no boat login on CI)
+        shell: bash
+        run: cargo run --locked -q -- build examples/node-app --dry-run | grep -q 'Cache lookup skipped'
+
+  npm-package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: build npm packages from stub binaries
+        run: |
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin; do
+            mkdir -p stub/$t && touch stub/$t/boat-build
+          done
+          for t in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            mkdir -p stub/$t && touch stub/$t/boat-build.exe
+          done
+          node npm/build.mjs stub 0.0.0 out
+          node -e 'const p=require("./out/boat-build/bin/platforms.json"); if (Object.keys(p).length !== 6) process.exit(1)'

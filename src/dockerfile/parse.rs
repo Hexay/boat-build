@@ -31,7 +31,9 @@ pub fn parse(src: &str) -> Result<Dockerfile> {
                 continue;
             }
             (Instr::From(_), false) => seen_from = true,
-            (Instr::From(_), true) => return Err(Error::at(line, "multi-stage builds are not supported (second FROM)")),
+            (Instr::From(_), true) => {
+                return Err(Error::at(line, "multi-stage builds are not supported (second FROM)"));
+            }
             (_, false) => return Err(Error::at(line, format!("{kw} before FROM; the first step must be FROM"))),
             _ => {}
         }
@@ -136,9 +138,15 @@ fn parse_mount(spec: &str, warn: &mut impl FnMut(String)) -> Result<Option<Secre
                 (None, Some(t)) => t.rsplit('/').next().unwrap_or(t).to_string(),
                 (None, None) => return Err(Error::new("secret mount needs `id` or `target`")),
             };
-            let target = target.unwrap_or_else(|| format!("/run/secrets/{id}"));
+            let env = kv.get("env").cloned();
+            // As in BuildKit, `env=` without `target=` gives only the variable, no file.
+            let target = match (target, &env) {
+                (Some(t), _) => t,
+                (None, Some(_)) => String::new(),
+                (None, None) => format!("/run/secrets/{id}"),
+            };
             let required = kv.get("required").is_some_and(|v| v == "true");
-            Ok(Some(SecretMount { id, target, env: kv.get("env").cloned(), required }))
+            Ok(Some(SecretMount { id, target, env, required }))
         }
         t @ ("cache" | "tmpfs") => {
             warn(format!("RUN --mount=type={t} is ignored; the step runs without it"));
@@ -225,7 +233,10 @@ fn cmd_form(rest: &str) -> Result<CmdForm> {
 fn reject_heredoc(s: &str) -> Result<()> {
     let last = s.split_whitespace().last().unwrap_or("");
     let is_marker = |w: &str| {
-        w.strip_prefix("<<").map(|m| m.trim_start_matches('-').trim_matches(['"', '\'']).chars().all(|c| c.is_alphanumeric() || c == '_'))
+        w.strip_prefix("<<")
+            .map(|m| {
+                m.trim_start_matches('-').trim_matches(['"', '\'']).chars().all(|c| c.is_alphanumeric() || c == '_')
+            })
             .is_some_and(|ok| ok && w.len() > 2)
     };
     if s.trim_start().starts_with("<<") || is_marker(last) {

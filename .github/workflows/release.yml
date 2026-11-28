@@ -1,0 +1,86 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+          - { target: aarch64-pc-windows-msvc, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Static CRT so the .exe runs without the VC++ redistributable.
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: package
+        run: |
+          out="$PWD/boat-build-${{ matrix.target }}"
+          cd target/${{ matrix.target }}/release
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            7z a "$out.zip" boat-build.exe
+          else
+            tar -czf "$out.tar.gz" boat-build
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: boat-build-${{ matrix.target }}.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true, path: dist }
+      - name: checksums
+        run: (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+          make_latest: true
+
+  npm:
+    needs: build
+    runs-on: ubuntu-24.04
+    # Trusted publishing (OIDC): each package lists this repo + release.yml on npmjs.com, so no token.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install -g npm@11
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true, path: dist }
+      - run: npm/stage.sh dist "${GITHUB_REF_NAME#v}" npm-dist
+      - name: publish (platform packages first, launcher last; skips versions already up, so reruns work)
+        run: |
+          for d in npm-dist/boat-build-*/ npm-dist/boat-build/; do
+            spec="$(node -p "const p=require('./$d/package.json'); p.name+'@'+p.version")"
+            if npm view "$spec" version >/dev/null 2>&1; then echo "$spec already published"; continue; fi
+            npm publish --access public --provenance "$d"
+          done

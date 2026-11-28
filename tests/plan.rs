@@ -113,7 +113,7 @@ fn warnings_for_unused_inputs_and_required_secrets() {
 #[test]
 fn relative_workdirs_and_slugs() {
     let p = build("FROM boat\nWORKDIR /a\nWORKDIR b/../c\nENV D=x\nWORKDIR ${D}\n", &[], opts());
-    let Op::Workdir { path } = &p.steps[4].op else { panic!() };
+    let Op::Workdir { path, .. } = &p.steps[4].op else { panic!() };
     assert_eq!(path, "/a/c/x");
     assert_eq!(project_slug("My App_v2!!"), "my-app-v2");
     assert_eq!(project_slug("***"), "app");
