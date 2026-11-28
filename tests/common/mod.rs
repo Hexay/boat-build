@@ -160,6 +160,22 @@ pub fn scripts_in(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// (path, mode, owner name, content) of every entry in a local tar.
+pub fn tar_contents(path: &Path) -> Vec<(String, u32, String, Vec<u8>)> {
+    use std::io::Read;
+    let mut ar = tar::Archive::new(std::fs::File::open(path).unwrap());
+    let mut out = Vec::new();
+    for e in ar.entries().unwrap() {
+        let mut e = e.unwrap();
+        let mut body = Vec::new();
+        e.read_to_end(&mut body).unwrap();
+        let h = e.header();
+        let owner = h.username().ok().flatten().unwrap_or("?").to_string();
+        out.push((e.path().unwrap().display().to_string(), h.mode().unwrap(), owner, body));
+    }
+    out
+}
+
 pub fn fixture(df: &str) -> (tempfile::TempDir, Plan) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src/lib")).unwrap();

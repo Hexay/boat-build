@@ -36,11 +36,16 @@ pub fn exports(env: &BTreeMap<String, String>) -> String {
     env.iter().map(|(k, v)| format!("export {k}={}\n", sq(v))).collect()
 }
 
-/// `cd`, exports, `extra`, then the command: shell form as `/bin/sh -c` like Docker, exec form as the argv itself.
+/// `cd`, exports, `extra`, then the command: shell form as `/bin/sh -c` like Docker, exec form as the argv itself,
+/// a script as a temporary executable file.
 pub fn script(workdir: &str, env: &BTreeMap<String, String>, extra: &str, cmd: &CmdForm) -> String {
     let exec = match cmd {
         CmdForm::Shell(s) => format!("exec /bin/sh -c {}", sq(s)),
         CmdForm::Exec(argv) => format!("exec {}", argv.iter().map(|a| sq(a)).collect::<Vec<_>>().join(" ")),
+        CmdForm::Script(body) => format!(
+            "f=$(mktemp) && echo {} | base64 -d > \"$f\" && chmod 700 \"$f\" || exit 1\n\"$f\"; rc=$?\nrm -f \"$f\"\nexit $rc",
+            base64::engine::general_purpose::STANDARD.encode(body)
+        ),
     };
     format!("#!/bin/sh\ncd {} || exit 1\n{}{extra}{exec}\n", sq(workdir), exports(env))
 }

@@ -1,12 +1,14 @@
 //! Remote commands for each step (shell text helpers in `shell`).
 
-use crate::context::Context;
+mod copy;
+
+pub use copy::{copy_extract, copy_remote_tar, copy_tar};
+
 use crate::plan::{Op, Plan};
 use crate::secrets::{self, Staged};
 use crate::shell::{REMOTE_DIR, exports, install, script, split_user, sq, sudo_user};
 use crate::{Error, Result, systemd};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// A RUN step; with secrets, it runs through the root wrapper in `secrets`.
 pub fn run(index: usize, op: &Op, staged: &[Staged]) -> Result<String> {
@@ -39,16 +41,6 @@ pub fn workdir(path: &str, user: &str) -> String {
     }
 }
 
-pub fn copy_remote_tar(index: usize) -> String {
-    format!("{REMOTE_DIR}/copy-{index}.tar")
-}
-
-/// Unpacks the step's tar at `/` as root; owner and mode come from the tar headers (see `copy_tar`).
-pub fn copy_extract(index: usize) -> String {
-    let tar = sq(&copy_remote_tar(index));
-    format!("sudo tar -xf {tar} -C / --same-owner --same-permissions && rm -f {tar}")
-}
-
 /// boat keeps every streaming exec's stdout/stderr in `~/.ascii/processes`, which snapshots keep (spike S9), so the
 /// build's own logs are removed before each save. The folder only exists once a streaming exec has run.
 pub fn scrub_exec_logs() -> String {
@@ -57,44 +49,6 @@ pub fn scrub_exec_logs() -> String {
 
 pub fn prepare_remote_dir() -> String {
     format!("mkdir -p {REMOTE_DIR}")
-}
-
-/// Builds the COPY archive locally, entries at their destination paths. `--chown` becomes the entries' user and
-/// group names, `--chmod` their mode; otherwise files are root-owned with their context mode, as in Docker.
-pub fn copy_tar(ctx: &Context, op: &Op, out: &Path) -> Result<usize> {
-    let Op::Copy { srcs, dest, chown, chmod, .. } = op else { return Err(Error::new("copy_tar() needs a COPY op")) };
-    let map = ctx.copy_map(srcs, dest)?;
-    let (user, group) = match chown.as_deref() {
-        Some(c) => {
-            c.split_once(':').map(|(u, g)| (u.to_string(), g.to_string())).unwrap_or((c.to_string(), c.to_string()))
-        }
-        None => ("root".into(), "root".into()),
-    };
-    let mode =
-        chmod.as_deref().map(|m| u32::from_str_radix(m, 8)).transpose().map_err(|_| Error::new("bad --chmod"))?;
-    let mut tar = tar::Builder::new(std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(out)?));
-    tar.follow_symlinks(false);
-    for (rel, dst) in &map {
-        let src = ctx.root().join(rel);
-        let meta = std::fs::symlink_metadata(&src)?;
-        let mut header = tar::Header::new_gnu();
-        header.set_metadata(&meta);
-        header.set_uid(0);
-        header.set_gid(0);
-        header.set_username(&user).map_err(|e| Error::new(format!("--chown user: {e}")))?;
-        header.set_groupname(&group).map_err(|e| Error::new(format!("--chown group: {e}")))?;
-        if let Some(m) = mode {
-            header.set_mode(m);
-        }
-        let path = dst.trim_start_matches('/');
-        if meta.file_type().is_symlink() {
-            tar.append_link(&mut header, path, std::fs::read_link(&src)?)?;
-        } else {
-            tar.append_data(&mut header, path, std::fs::File::open(&src)?)?;
-        }
-    }
-    std::io::Write::flush(&mut tar.into_inner()?)?;
-    Ok(map.len())
 }
 
 /// Written at the end of every build: the final ENV for login shells, the CMD unit, and a manifest.

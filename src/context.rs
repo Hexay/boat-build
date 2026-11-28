@@ -1,8 +1,10 @@
+use crate::fetch::{Downloads, Fetcher};
 use crate::key::{KeyHasher, sha256_hex_reader};
 use crate::{Error, Result};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
 use std::cell::OnceCell;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -24,6 +26,7 @@ pub struct Context {
     root: PathBuf,
     rules: Vec<Rule>,
     files: OnceCell<Vec<String>>,
+    downloads: Downloads,
 }
 
 struct Rule {
@@ -47,11 +50,38 @@ impl Context {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
-        Ok(Context { root, rules: parse_ignore(&ignore)?, files: OnceCell::new() })
+        Ok(Context { root, rules: parse_ignore(&ignore)?, files: OnceCell::new(), downloads: Downloads::http() })
+    }
+
+    /// Replaces how `ADD <url>` downloads (tests use a fake).
+    pub fn with_fetcher(mut self, fetcher: Fetcher) -> Self {
+        self.downloads = Downloads::new(fetcher);
+        self
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn downloads(&self) -> &Downloads {
+        &self.downloads
+    }
+
+    /// The context path of `src` if it names one file that starts like a tar: plain (`ustar`), or gzip, bzip2 or xz,
+    /// Docker's ADD formats. A compressed file is only a candidate; the box unpacks it only if `tar` can list it.
+    pub fn archive(&self, src: &str) -> Result<Option<String>> {
+        let src = clean_src(src)?;
+        let path = self.root.join(&src);
+        if src.contains(['*', '?', '['])
+            || !self.files()?.contains(&src)
+            || !std::fs::symlink_metadata(&path)?.is_file()
+        {
+            return Ok(None);
+        }
+        let mut head = Vec::with_capacity(262);
+        std::fs::File::open(&path)?.take(262).read_to_end(&mut head)?;
+        let compressed = [&b"\x1f\x8b"[..], b"BZh", b"\xfd7zXZ\x00"].iter().any(|m| head.starts_with(m));
+        Ok((compressed || head.get(257..262) == Some(&b"ustar"[..])).then_some(src))
     }
 
     pub fn is_ignored(&self, rel: &str) -> bool {

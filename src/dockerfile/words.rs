@@ -62,6 +62,53 @@ pub fn escape_literal(s: &str) -> String {
         .collect()
 }
 
+/// Rewrites text written under `# escape=`` ` so `\` word processing reads it the same: `` `x `` → `\x`, `\` → `\\`.
+pub fn normalize_escape(input: &str, escape: char) -> String {
+    if escape == '\\' {
+        return input.to_string();
+    }
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        match (quote, ch) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (None, '\'' | '"') => quote = Some(ch),
+            (_, '\\') => out.push('\\'),
+            (_, _) if ch == escape => {
+                out.push('\\');
+                out.push(chars.next().unwrap_or(escape));
+                continue;
+            }
+            _ => {}
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Expands `$VAR` and `${…}` in heredoc text, leaving quotes alone; `\$` is a literal `$`.
+pub fn expand_vars(input: &str, vars: Vars) -> Result<String> {
+    let c: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        match (c[i], c.get(i + 1)) {
+            ('\\', Some('$')) => {
+                out.push('$');
+                i += 2;
+            }
+            ('$', _) => i = expand(&c, i, vars, &mut out)?,
+            (ch, _) => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Docker's word processing: `'…'` is literal, `"…"` honours `\"`, `\\` and `\$` and expands variables,
 /// an unquoted `\` escapes the next character. Expansions are not re-split, unlike a POSIX shell.
 fn process(input: &str, vars: Option<Vars>, split: bool) -> Result<Vec<String>> {

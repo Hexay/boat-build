@@ -1,5 +1,5 @@
 use boat_build::dockerfile::lexer::{Item, lex};
-use boat_build::dockerfile::{Base, CmdForm, Instr, parse};
+use boat_build::dockerfile::{Base, CmdForm, CopySpec, Instr, parse};
 
 fn instrs(src: &str) -> Vec<Instr> {
     parse(src).unwrap().steps.into_iter().map(|s| s.instr).collect()
@@ -11,12 +11,13 @@ fn err(src: &str) -> String {
 
 #[test]
 fn continuations_join_and_drop_inner_comments() {
-    let items = lex("FROM boat\nRUN apt-get update && \\\n  # inner comment\n\n  apt-get install -y curl\n").unwrap();
+    let items =
+        lex("FROM boat\nRUN apt-get update && \\\n  # inner comment\n\n  apt-get install -y curl\n").unwrap().items;
     assert_eq!(
         items,
         vec![
-            Item::Instr { line: 1, text: "FROM boat".into() },
-            Item::Instr { line: 2, text: "RUN apt-get update &&   apt-get install -y curl".into() },
+            Item::Instr { line: 1, text: "FROM boat".into(), heredocs: vec![] },
+            Item::Instr { line: 2, text: "RUN apt-get update &&   apt-get install -y curl".into(), heredocs: vec![] },
         ]
     );
 }
@@ -63,16 +64,9 @@ fn run_forms_and_secret_mounts() {
 
 #[test]
 fn cache_mounts_warn_bind_mounts_fail() {
-    let df = parse("FROM boat\nRUN --mount=type=cache,target=/root/.cache pip install x\n").unwrap();
-    assert!(df.warnings[0].contains("type=cache is ignored"));
+    let df = parse("FROM boat\nRUN --mount=type=cache,target=/root/.npm npm ci\n").unwrap();
+    assert!(df.warnings[0].contains("type=cache is ignored") && df.warnings[0].contains("/root/.npm"));
     assert!(err("FROM boat\nRUN --mount=type=bind,source=x,target=/x true").contains("not supported"));
-}
-
-#[test]
-fn heredocs_are_rejected() {
-    assert!(err("FROM boat\nRUN <<EOF\necho hi\nEOF").contains("heredocs"));
-    assert!(err("FROM boat\nRUN cat > /etc/x <<EOF").contains("heredocs"));
-    assert!(parse("FROM boat\nRUN echo a << b").is_ok());
 }
 
 #[test]
@@ -80,16 +74,23 @@ fn copy_and_add() {
     let i = instrs("FROM boat\nCOPY --chown=user:user src/ \"my dir\" /app/\n");
     assert_eq!(
         i[1],
-        Instr::Copy {
+        Instr::Copy(CopySpec {
             srcs: vec!["src/".into(), "\"my dir\"".into()],
+            heredocs: vec![],
             dest: "/app/".into(),
             chown: Some("user:user".into()),
             chmod: None,
+            checksum: None,
             add: false
-        }
+        })
     );
-    assert!(err("FROM boat\nADD https://x.dev/a.sh /a.sh").contains("URL"));
-    assert!(err("FROM boat\nADD vendor.tar.gz /v").contains("unpack"));
+    let sum = "A".repeat(64);
+    let Instr::Copy(spec) = &instrs(&format!("FROM boat\nADD --checksum=sha256:{sum} https://x.dev/a.sh /a"))[1] else {
+        panic!()
+    };
+    assert_eq!((spec.checksum.clone(), spec.srcs.clone()), (Some("a".repeat(64)), vec!["https://x.dev/a.sh".into()]));
+    assert!(err("FROM boat\nADD --checksum=md5:abc https://x.dev/a /a").contains("sha256:<64 hex digits>"));
+    assert!(err("FROM boat\nCOPY --checksum=sha256:x a /a").contains("unsupported flag COPY --checksum"));
     assert!(err("FROM boat\nCOPY --from=builder /a /a").contains("multi-stage"));
     assert!(err("FROM boat\nCOPY onlyone").contains("source and a destination"));
 }
@@ -107,5 +108,25 @@ fn skipped_and_unknown_instructions() {
     assert_eq!(df.steps.len(), 1);
     assert_eq!(df.warnings.len(), 2);
     assert!(err("FROM boat\nFROBNICATE x").contains("unknown instruction"));
-    assert!(err("# escape=`\nFROM boat").contains("escape"));
+}
+
+#[test]
+fn shell_takes_a_json_array() {
+    let i = instrs("FROM boat\nSHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\n");
+    assert_eq!(i[1], Instr::Shell(vec!["/bin/bash".into(), "-o".into(), "pipefail".into(), "-c".into()]));
+    assert!(err("FROM boat\nSHELL /bin/bash -c").contains("JSON array"));
+    assert!(err("FROM boat\nSHELL []").contains("JSON array"));
+}
+
+#[test]
+fn escape_directive() {
+    let df = "# syntax=docker/dockerfile:1\n# escape=`\nFROM boat\nRUN echo C:\\ `\n  && echo next\n\
+        ENV P=C:\\app Q=a` b\nWORKDIR C:\\work\n";
+    let i = instrs(df);
+    assert_eq!(i[1], Instr::Run { cmd: CmdForm::Shell("echo C:\\   && echo next".into()), secrets: vec![] });
+    assert_eq!(i[2], Instr::Env(vec![("P".into(), "C:\\\\app".into()), ("Q".into(), "a\\ b".into())]));
+    assert_eq!(lex(df).unwrap().escape, '`');
+    assert!(err("# escape=x\nFROM boat").contains("must be"));
+    assert_eq!(lex("# a comment\n# escape=`\nFROM boat").unwrap().escape, '\\', "directives only come first");
+    assert_eq!(lex("\n# escape=`\nFROM boat").unwrap().escape, '\\', "a blank line ends directives");
 }

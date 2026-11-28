@@ -46,3 +46,7 @@ pub fn sha256_hex_reader(mut r: impl std::io::Read, buf: &mut [u8]) -> std::io::
         }
     }
 }
+
+pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
+    sha256_hex_reader(std::fs::File::open(path)?, &mut vec![0u8; 64 * 1024])
+}

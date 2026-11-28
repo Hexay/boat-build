@@ -6,6 +6,7 @@ pub mod cache;
 pub mod context;
 pub mod dockerfile;
 pub mod error;
+pub mod fetch;
 pub mod key;
 pub mod plan;
 pub mod render;
