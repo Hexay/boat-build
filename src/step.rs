@@ -18,7 +18,12 @@ pub fn run(index: usize, op: &Op, staged: &[Staged]) -> Result<String> {
     }
     let (wrapper, mounter) = secrets::scripts(index, user, staged, &path);
     let (wp, mp) = (secrets::wrapper_path(index), secrets::mounter_path(index));
-    Ok(format!("{user_script} && {} && {} && sudo {}", install(&mp, &mounter, "700"), install(&wp, &wrapper, "700"), sq(&wp)))
+    Ok(format!(
+        "{user_script} && {} && {} && sudo {}",
+        install(&mp, &mounter, "700"),
+        install(&wp, &wrapper, "700"),
+        sq(&wp)
+    ))
 }
 
 /// As in BuildKit, a directory WORKDIR creates belongs to the current USER.
@@ -26,7 +31,11 @@ pub fn workdir(path: &str, user: &str) -> String {
     let p = sq(path);
     match split_user(user) {
         ("root", _) => format!("sudo mkdir -p {p}"),
-        (u, g) => format!("[ -d {p} ] || {{ sudo mkdir -p {p} && sudo chown {}{} {p}; }}", sq(u), g.map(|g| format!(":{}", sq(g))).unwrap_or_default()),
+        (u, g) => format!(
+            "[ -d {p} ] || {{ sudo mkdir -p {p} && sudo chown {}{} {p}; }}",
+            sq(u),
+            g.map(|g| format!(":{}", sq(g))).unwrap_or_default()
+        ),
     }
 }
 
@@ -50,10 +59,13 @@ pub fn copy_tar(ctx: &Context, op: &Op, out: &Path) -> Result<usize> {
     let Op::Copy { srcs, dest, chown, chmod, .. } = op else { return Err(Error::new("copy_tar() needs a COPY op")) };
     let map = ctx.copy_map(srcs, dest)?;
     let (user, group) = match chown.as_deref() {
-        Some(c) => c.split_once(':').map(|(u, g)| (u.to_string(), g.to_string())).unwrap_or((c.to_string(), c.to_string())),
+        Some(c) => {
+            c.split_once(':').map(|(u, g)| (u.to_string(), g.to_string())).unwrap_or((c.to_string(), c.to_string()))
+        }
         None => ("root".into(), "root".into()),
     };
-    let mode = chmod.as_deref().map(|m| u32::from_str_radix(m, 8)).transpose().map_err(|_| Error::new("bad --chmod"))?;
+    let mode =
+        chmod.as_deref().map(|m| u32::from_str_radix(m, 8)).transpose().map_err(|_| Error::new("bad --chmod"))?;
     let mut tar = tar::Builder::new(std::fs::File::create(out)?);
     tar.follow_symlinks(false);
     for (rel, dst) in &map {

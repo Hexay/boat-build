@@ -62,7 +62,13 @@ const TRIAL: &str = "saved snapshots are not available on boat's free trial (boa
     trial_saved_snapshots_not_allowed); end the trial with a first payment, or test the build with --no-save";
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-pub fn build(plan: &Plan, ctx: &Context, boat: &dyn Boat, opts: &BuildOptions, log: &mut dyn FnMut(Event)) -> Result<Outcome> {
+pub fn build(
+    plan: &Plan,
+    ctx: &Context,
+    boat: &dyn Boat,
+    opts: &BuildOptions,
+    log: &mut dyn FnMut(Event),
+) -> Result<Outcome> {
     if opts.save && boat.is_trial()? {
         return Err(Error::new(TRIAL));
     }
@@ -83,14 +89,25 @@ pub fn build(plan: &Plan, ctx: &Context, boat: &dyn Boat, opts: &BuildOptions, l
         (None, Op::From { base: Base::Snapshot(name) }) => Some(name.clone()),
         (None, _) => None,
     };
-    let spec = BoxSpec { name: format!("boat-build-{}", plan.project), box_type: opts.box_type.clone(), ttl_secs: opts.ttl_secs, from };
+    let spec = BoxSpec {
+        name: format!("boat-build-{}", plan.project),
+        box_type: opts.box_type.clone(),
+        ttl_secs: opts.ttl_secs,
+        from,
+    };
     log(Event::Info(format!("creating a {} build box", spec.box_type)));
     let id = boat.create(&spec)?;
     let guard = BoxGuard { boat, id: id.clone(), keep: opts.keep_box };
     log(Event::Info(format!("build box {id}")));
 
     let mut saves = Vec::new();
-    let mut result = if done { Ok(()) } else { with_keepalive(boat, &id, opts, || run_steps(plan, ctx, boat, &id, opts, cached.map_or(1, |k| k + 1), &mut saves, log)) };
+    let mut result = if done {
+        Ok(())
+    } else {
+        with_keepalive(boat, &id, opts, || {
+            run_steps(plan, ctx, boat, &id, opts, cached.map_or(1, |k| k + 1), &mut saves, log)
+        })
+    };
     if result.is_ok() && opts.save {
         let fin = (!done).then(|| plan.final_snapshot());
         result = save(boat, &id, fin.into_iter().chain(opts.tag.as_deref()), &mut saves, log);
@@ -159,7 +176,14 @@ fn run_steps(
     sh(boat, id, &step::finalize(plan, &opts.version), "finalize", log)
 }
 
-fn run_op(ctx: &Context, boat: &dyn Boat, id: &str, s: &PlanStep, given: &Secrets, log: &mut dyn FnMut(Event)) -> Result<()> {
+fn run_op(
+    ctx: &Context,
+    boat: &dyn Boat,
+    id: &str,
+    s: &PlanStep,
+    given: &Secrets,
+    log: &mut dyn FnMut(Event),
+) -> Result<()> {
     let what = format!("line {}", s.line);
     match &s.op {
         Op::Run { .. } => {
@@ -195,7 +219,13 @@ fn sh(boat: &dyn Boat, id: &str, command: &str, what: &str, log: &mut dyn FnMut(
 }
 
 /// Stops the box (a stop takes a complete snapshot, see docs/plan.md) and starts saving each name.
-fn save<'n>(boat: &dyn Boat, id: &str, names: impl Iterator<Item = &'n str>, saves: &mut Vec<String>, log: &mut dyn FnMut(Event)) -> Result<()> {
+fn save<'n>(
+    boat: &dyn Boat,
+    id: &str,
+    names: impl Iterator<Item = &'n str>,
+    saves: &mut Vec<String>,
+    log: &mut dyn FnMut(Event),
+) -> Result<()> {
     log(Event::Info("stopping the build box for a complete snapshot".into()));
     boat.stop(id)?;
     for name in names {
@@ -219,7 +249,10 @@ fn wait_ready(boat: &dyn Boat, names: &[String], poll: Duration, log: &mut dyn F
             match boat.get_saved(name)? {
                 Some(s) if s.status == "ready" => {}
                 Some(s) if s.status == "failed" => {
-                    return Err(Error::new(format!("saving {name} failed: {}", s.error.as_deref().unwrap_or("no reason given"))));
+                    return Err(Error::new(format!(
+                        "saving {name} failed: {}",
+                        s.error.as_deref().unwrap_or("no reason given")
+                    )));
                 }
                 _ => still.push(name),
             }

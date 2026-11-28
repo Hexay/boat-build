@@ -126,7 +126,14 @@ impl FakeBoat {
     fn entry(&self, name: &str, status: &str) -> Saved {
         let error = (status == "failed").then(|| "disk full".to_string());
         let created_at = self.created.lock().unwrap().get(name).cloned();
-        Saved { name: name.into(), status: status.into(), error, snapshot_id: Some(format!("snap_{name}")), created_at, size_bytes: None }
+        Saved {
+            name: name.into(),
+            status: status.into(),
+            error,
+            snapshot_id: Some(format!("snap_{name}")),
+            created_at,
+            size_bytes: None,
+        }
     }
 
     /// Adds a ready saved snapshot created at `created` (ISO text), with the manifest a finished build writes.
@@ -159,7 +166,8 @@ pub fn fixture(df: &str) -> (tempfile::TempDir, Plan) {
     std::fs::write(dir.path().join("src/main.c"), "int main(){}").unwrap();
     std::fs::write(dir.path().join("src/lib/x.c"), "").unwrap();
     let ctx = Context::open(dir.path()).unwrap();
-    let p = plan(&dockerfile::parse(df).unwrap(), &ctx, &Options { project: "demo".into(), ..Default::default() }).unwrap();
+    let p =
+        plan(&dockerfile::parse(df).unwrap(), &ctx, &Options { project: "demo".into(), ..Default::default() }).unwrap();
     (dir, p)
 }
 

@@ -4,7 +4,7 @@
 
 use crate::dockerfile::SecretMount;
 use crate::plan::Op;
-use crate::shell::{REMOTE_DIR, local_temp, sq, split_user, sudo_user};
+use crate::shell::{REMOTE_DIR, local_temp, split_user, sq, sudo_user};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -65,7 +65,12 @@ pub fn env_lines(index: usize, staged: &[Staged]) -> String {
     staged
         .iter()
         .enumerate()
-        .filter_map(|(n, s)| s.mount.env.as_ref().map(|var| format!("{var}=\"$(cat {})\" || exit 1\nexport {var}\n", sq(&file(index, n)))))
+        .filter_map(|(n, s)| {
+            s.mount
+                .env
+                .as_ref()
+                .map(|var| format!("{var}=\"$(cat {})\" || exit 1\nexport {var}\n", sq(&file(index, n))))
+        })
         .collect()
 }
 
@@ -87,7 +92,11 @@ pub fn scripts(index: usize, user: &str, staged: &[Staged], run_script: &str) ->
             continue;
         }
         let parent = Path::new(target).parent().and_then(|p| p.to_str()).unwrap_or("/");
-        stage.push_str(&format!("[ -e {t} ] || {{ mkdir -p {p} && : > {t} && c{n}=1; }} || exit 1\n", t = sq(target), p = sq(parent)));
+        stage.push_str(&format!(
+            "[ -e {t} ] || {{ mkdir -p {p} && : > {t} && c{n}=1; }} || exit 1\n",
+            t = sq(target),
+            p = sq(parent)
+        ));
         cleanup.push_str(&format!("; [ -n \"$c{n}\" ] && rm -f {}", sq(target)));
         mounter.push_str(&format!("mount --bind {dst} {} || exit 1\n", sq(target)));
     }

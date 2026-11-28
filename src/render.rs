@@ -24,7 +24,14 @@ pub fn text(plan: &Plan, checkpoint_after_secs: u64, tag: Option<&str>, cache: &
         if let Some(d) = &s.context {
             step = format!("{step} [{} files, {}]", d.files, bytes(d.bytes));
         }
-        let _ = writeln!(out, "{:>3}  {:>4}  {:<STEP_WIDTH$}  {:<8}  {checkpoint}", s.index, s.line, clip(&step), &s.key[..8]);
+        let _ = writeln!(
+            out,
+            "{:>3}  {:>4}  {:<STEP_WIDTH$}  {:<8}  {checkpoint}",
+            s.index,
+            s.line,
+            clip(&step),
+            &s.key[..8]
+        );
     }
     if let Some(start) = &plan.start {
         let cmd = match &start.command {

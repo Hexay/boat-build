@@ -167,11 +167,8 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
                 Op::Arg
             }
             Instr::Env(pairs) => {
-                let vars = pairs
-                    .iter()
-                    .map(|(k, v)| Ok((k.clone(), st.word(v)?)))
-                    .collect::<Result<Vec<_>>>()
-                    .map_err(at)?;
+                let vars =
+                    pairs.iter().map(|(k, v)| Ok((k.clone(), st.word(v)?))).collect::<Result<Vec<_>>>().map_err(at)?;
                 h = h.field("ENV");
                 for (k, v) in &vars {
                     h = h.field(k).field(v);
@@ -193,9 +190,13 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
                 for s in secrets {
                     if !opts.secrets.contains(&s.id) {
                         if s.required {
-                            return Err(Error::at(step.line, format!("secret `{}` is required; pass --secret id={},…", s.id, s.id)));
+                            return Err(Error::at(
+                                step.line,
+                                format!("secret `{}` is required; pass --secret id={},…", s.id, s.id),
+                            ));
                         }
-                        warnings.push(format!("line {}: secret `{}` not given; the step runs without it", step.line, s.id));
+                        warnings
+                            .push(format!("line {}: secret `{}` not given; the step runs without it", step.line, s.id));
                     }
                 }
                 h = h.field("RUN").field(&step.source);
@@ -205,7 +206,13 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
                 let mut env: BTreeMap<_, _> =
                     st.args.iter().filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v))).collect();
                 env.extend(st.env.clone());
-                Op::Run { cmd: cmd.clone(), env, user: st.user.clone(), workdir: st.workdir.clone(), secrets: secrets.clone() }
+                Op::Run {
+                    cmd: cmd.clone(),
+                    env,
+                    user: st.user.clone(),
+                    workdir: st.workdir.clone(),
+                    secrets: secrets.clone(),
+                }
             }
             Instr::Copy { srcs, dest, chown, chmod, add } => {
                 let srcs = srcs.iter().map(|s| st.word(s)).collect::<Result<Vec<_>>>().map_err(at)?;
@@ -235,7 +242,16 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
         };
         prev = h.finish();
         let snapshot = snapshot_name(&opts.project, &prev);
-        steps.push(PlanStep { index, line: step.line, source: step.source.clone(), key: prev.clone(), snapshot, checkpoint, context, op });
+        steps.push(PlanStep {
+            index,
+            line: step.line,
+            source: step.source.clone(),
+            key: prev.clone(),
+            snapshot,
+            checkpoint,
+            context,
+            op,
+        });
     }
 
     if let Some(last) = steps.last_mut() {
@@ -245,13 +261,20 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
         warnings.push(format!("--build-arg {name} is not declared with ARG and has no effect"));
     }
     for id in &opts.secrets {
-        let used = df.steps.iter().any(|s| matches!(&s.instr, Instr::Run { secrets, .. } if secrets.iter().any(|m| &m.id == id)));
+        let used = df
+            .steps
+            .iter()
+            .any(|s| matches!(&s.instr, Instr::Run { secrets, .. } if secrets.iter().any(|m| &m.id == id)));
         if !used {
             warnings.push(format!("--secret {id} is not used by any RUN --mount=type=secret"));
         }
     }
-    let start = start_command(st.entrypoint.as_ref(), st.cmd.as_ref())
-        .map(|command| Start { command, user: st.user.clone(), workdir: st.workdir.clone(), env: st.env.clone() });
+    let start = start_command(st.entrypoint.as_ref(), st.cmd.as_ref()).map(|command| Start {
+        command,
+        user: st.user.clone(),
+        workdir: st.workdir.clone(),
+        env: st.env.clone(),
+    });
     Ok(Plan { project: opts.project.clone(), steps, start, warnings })
 }
 
@@ -270,7 +293,8 @@ fn start_command(entrypoint: Option<&CmdForm>, cmd: Option<&CmdForm>) -> Option<
 
 /// Resolves `path` against `base`, keeping a trailing `/` (COPY's "into this directory").
 fn join(base: &str, path: &str) -> String {
-    let joined = if path.starts_with('/') { path.to_string() } else { format!("{}/{path}", base.trim_end_matches('/')) };
+    let joined =
+        if path.starts_with('/') { path.to_string() } else { format!("{}/{path}", base.trim_end_matches('/')) };
     let trailing = joined.ends_with('/') && joined.len() > 1;
     let mut parts: Vec<&str> = Vec::new();
     for p in joined.split('/') {

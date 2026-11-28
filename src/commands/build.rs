@@ -96,7 +96,9 @@ pub fn run(args: BuildArgs) -> Result<()> {
     if args.dry_run {
         let view = match &boat {
             _ if args.no_cache || args.pull => Err("--no-cache/--pull".to_string()),
-            Ok(b) => cache::ready(b, &plan.project).map(|r| cache::longest_prefix(&plan, &r)).map_err(|e| e.to_string()),
+            Ok(b) => {
+                cache::ready(b, &plan.project).map(|r| cache::longest_prefix(&plan, &r)).map_err(|e| e.to_string())
+            }
             Err(e) => Err(e.clone()),
         };
         print!("{}", render::text(&plan, args.checkpoint_after, args.tag.as_deref(), &view));
@@ -186,7 +188,11 @@ fn check_tag(tag: &str) -> Result<()> {
         && tag.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && !tag.starts_with("bb-")
         && tag.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if ok { Ok(()) } else { Err(Error::new(format!("bad tag `{tag}`: use [a-z0-9-], up to 63 chars, not starting with - or bb-"))) }
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(format!("bad tag `{tag}`: use [a-z0-9-], up to 63 chars, not starting with - or bb-")))
+    }
 }
 
 /// The base's artifact id goes into the FROM key, so re-saving the base invalidates the cache.

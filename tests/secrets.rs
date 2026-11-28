@@ -21,7 +21,10 @@ fn values_travel_by_upload_never_in_a_command() {
     let uploads = boat.uploads.lock().unwrap().clone();
     assert_eq!(
         uploads,
-        vec![("/dev/shm/boat-build-2-0".to_string(), VALUE.to_vec()), ("/dev/shm/boat-build-2-1".into(), b"t0ken".to_vec())]
+        vec![
+            ("/dev/shm/boat-build-2-0".to_string(), VALUE.to_vec()),
+            ("/dev/shm/boat-build-2-1".into(), b"t0ken".to_vec())
+        ]
     );
     for cmd in boat.commands.lock().unwrap().iter() {
         let text = [cmd.clone()].into_iter().chain(scripts_in(cmd)).collect::<String>();
@@ -57,7 +60,11 @@ fn cmd_becomes_an_enabled_unit() {
     assert!(!fin.contains("systemctl start"), "the build never runs CMD");
     let scripts = scripts_in(fin);
     assert!(scripts.iter().any(|s| s.contains("ExecStart=/etc/boat-build/start.sh") && s.contains("User=user\n")));
-    assert!(scripts.iter().any(|s| s.starts_with("#!/bin/sh\ncd '/' || exit 1\n") && s.ends_with("exec 'node' 'server.js'\n")));
+    assert!(
+        scripts
+            .iter()
+            .any(|s| s.starts_with("#!/bin/sh\ncd '/' || exit 1\n") && s.ends_with("exec 'node' 'server.js'\n"))
+    );
 }
 
 #[test]
