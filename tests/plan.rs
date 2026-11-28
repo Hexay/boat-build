@@ -119,3 +119,30 @@ fn relative_workdirs_and_slugs() {
     assert_eq!(project_slug("***"), "app");
     assert_eq!(project_slug(&"x".repeat(80)).len(), 40);
 }
+
+#[test]
+fn shell_wraps_later_shell_form_commands_and_feeds_keys() {
+    let df = "FROM boat\nRUN echo a\nSHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\nRUN echo b | cat\n\
+        RUN [\"true\"]\nCMD node app.js\n";
+    let p = build(df, &[], opts());
+    let run = |i: usize| match &p.steps[i].op {
+        Op::Run { cmd, .. } => cmd.clone(),
+        other => panic!("{other:?}"),
+    };
+    let bash = |c: &str| CmdForm::Exec(["/bin/bash", "-o", "pipefail", "-c", c].map(String::from).to_vec());
+    assert_eq!(run(1), CmdForm::Shell("echo a".into()));
+    assert_eq!(run(3), bash("echo b | cat"));
+    assert_eq!(run(4), CmdForm::Exec(vec!["true".into()]));
+    assert_eq!(p.start.as_ref().unwrap().command, bash("node app.js"));
+    assert_eq!(first_diff(&p, &build(&df.replace("pipefail", "errexit"), &[], opts())), Some(2));
+}
+
+#[test]
+fn escape_directive_words() {
+    let df = "# escape=`\nFROM boat\nENV P=C:\\app Q=a` b\nCOPY my` file.txt /d/\n";
+    let p = build(df, &[("my file.txt", "x")], opts());
+    let Op::Env { vars } = &p.steps[1].op else { panic!() };
+    assert_eq!(vars, &vec![("P".to_string(), "C:\\app".to_string()), ("Q".into(), "a b".into())]);
+    let Op::Copy { files, .. } = &p.steps[2].op else { panic!() };
+    assert_eq!(files, &vec!["my file.txt".to_string()]);
+}

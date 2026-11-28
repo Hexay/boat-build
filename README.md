@@ -75,13 +75,23 @@ The cache is boat's own saved-snapshot list, so teammates sharing an `--org` sha
 | `FROM boat`, `FROM boat:<snapshot>` | Building on a saved snapshot keys on its id, so re-saving the base invalidates the cache |
 | `RUN` | Shell or exec form, as the current `USER` (root by default) |
 | `RUN --mount=type=secret` | `id`, `target`, `env`, `required`; values from `--secret id=X,src=PATH` or `id=X,env=VAR` |
+| Heredocs | `RUN <<EOF`, `<<-EOF`, `<<'EOF'`, several per line, `RUN python3 <<EOF`, a `#!` script, `COPY <<EOF /path` |
 | `COPY`, `ADD` (local files) | `--chown`, `--chmod`, globs, Docker's destination rules |
+| `ADD <url>` | Downloaded by boat-build on your machine, then uploaded; `--checksum=sha256:…` is verified |
+| `ADD` of a local tar | Unpacked like Docker: plain, gzip, bzip2 or xz, named directly (a glob's matches are copied as files) |
 | `ENV`, `ARG`, `WORKDIR`, `USER` | Docker's variable expansion and `--build-arg`; a new `WORKDIR` belongs to the current `USER` |
+| `SHELL` | Applies to later shell-form `RUN`, `CMD` and `ENTRYPOINT`; changing it rebuilds from there |
 | `CMD`, `ENTRYPOINT` | Become `boat-build-start.service`, started on every boot as the final `USER`, restarted on failure |
-| Skipped with a warning | `EXPOSE`, `VOLUME`, `LABEL`, `HEALTHCHECK`, `STOPSIGNAL`, `SHELL`, `--mount=type=cache` |
-| Not supported | Multi-stage builds, `COPY --from`, `ADD <url>` or archives, other base images, heredocs |
+| `# escape=` | `\` or `` ` `` |
+| Skipped with a warning | `EXPOSE`, `VOLUME`, `LABEL`, `HEALTHCHECK`, `STOPSIGNAL`, `--mount=type=cache` and `type=tmpfs` |
+| Not supported | Multi-stage builds, `COPY --from`, `ADD` from git, other base images |
 
 The final `ENV` is also written to `/etc/profile.d`, and `/etc/boat-build/manifest.json` records the build.
+
+`ADD <url>` without `--checksum` downloads the file on every build, `--dry-run` included, and keys the step on its
+content: a changed file rebuilds from that step, an unchanged one stays cached. With `--checksum` the key is the
+checksum, so a cached build downloads nothing. A cache mount's files are not kept apart from the snapshot as in
+Docker: the step writes to the target directly, and they end up in the snapshot (see [docs/plan.md](docs/plan.md)).
 
 ## Secrets
 

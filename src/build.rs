@@ -159,7 +159,7 @@ fn run_steps(
         if interrupted() {
             return Err(Error::new("interrupted"));
         }
-        log(Event::Step { index: s.index, total, source: &s.source });
+        log(Event::Step { index: s.index, total, source: s.source.lines().next().unwrap_or("") });
         let started = Instant::now();
         run_op(ctx, boat, id, s, &opts.secrets, log)?;
         let took = started.elapsed();
@@ -202,14 +202,14 @@ fn run_op(
         }
         Op::Copy { .. } => {
             let local = shell::local_temp(&format!("copy-{}.tar", s.index));
-            let sent = step::copy_tar(ctx, &s.op, &local)
+            let sent = step::copy_tar(ctx, s.index, &s.op, &local)
                 .and_then(|n| boat.upload(id, &local, &step::copy_remote_tar(s.index)).map(|()| n));
             let _ = std::fs::remove_file(&local);
             log(Event::Info(format!("copied {} files", sent.map_err(|e| e.with_line(s.line))?)));
-            sh(boat, id, &step::copy_extract(s.index), &what, log)
+            sh(boat, id, &step::copy_extract(s.index, &s.op)?, &what, log)
         }
         Op::Workdir { path, user } => sh(boat, id, &step::workdir(path, user), &what, log),
-        Op::From { .. } | Op::Env { .. } | Op::User { .. } | Op::Arg | Op::Start => Ok(()),
+        Op::From { .. } | Op::Env { .. } | Op::User { .. } | Op::Shell { .. } | Op::Arg | Op::Start => Ok(()),
     }
 }
 

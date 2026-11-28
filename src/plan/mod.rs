@@ -1,13 +1,16 @@
+mod copy;
+mod state;
+
 use crate::context::{Context, Digest};
-use crate::dockerfile::words::word;
 use crate::dockerfile::{Base, CmdForm, Dockerfile, Instr, SecretMount};
 use crate::key::KeyHasher;
 use crate::{Error, Result};
+pub use copy::{Archive, Extra, Payload};
 use serde::Serialize;
+use state::{State, join, start_command};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const KEY_VERSION: &str = "boat-build/v1";
-const BASE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -32,12 +35,39 @@ pub enum Checkpoint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum Op {
-    From { base: Base },
-    Run { cmd: CmdForm, env: BTreeMap<String, String>, user: String, workdir: String, secrets: Vec<SecretMount> },
-    Copy { files: Vec<String>, srcs: Vec<String>, dest: String, chown: Option<String>, chmod: Option<String> },
-    Env { vars: Vec<(String, String)> },
-    Workdir { path: String, user: String },
-    User { user: String },
+    From {
+        base: Base,
+    },
+    Run {
+        cmd: CmdForm,
+        env: BTreeMap<String, String>,
+        user: String,
+        workdir: String,
+        secrets: Vec<SecretMount>,
+    },
+    Copy {
+        files: Vec<String>,
+        /// Context sources copied as they are; `archives` and `extras` are the rest.
+        srcs: Vec<String>,
+        dest: String,
+        chown: Option<String>,
+        chmod: Option<String>,
+        archives: Vec<Archive>,
+        extras: Vec<Extra>,
+    },
+    Env {
+        vars: Vec<(String, String)>,
+    },
+    Workdir {
+        path: String,
+        user: String,
+    },
+    User {
+        user: String,
+    },
+    Shell {
+        argv: Vec<String>,
+    },
     Arg,
     Start,
 }
@@ -78,29 +108,6 @@ impl Plan {
     }
 }
 
-struct State {
-    env: BTreeMap<String, String>,
-    args: BTreeMap<String, Option<String>>,
-    user: String,
-    workdir: String,
-    cmd: Option<CmdForm>,
-    entrypoint: Option<CmdForm>,
-}
-
-impl State {
-    /// ENV, then ARG, then the base image's PATH, so `ENV PATH=/x:$PATH` works as in Docker.
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.env
-            .get(name)
-            .cloned()
-            .or_else(|| self.args.get(name).cloned().flatten())
-            .or_else(|| (name == "PATH").then(|| BASE_PATH.to_string()))
-    }
-    fn word(&self, raw: &str) -> Result<String> {
-        word(raw, Some(&|n: &str| self.lookup(n)))
-    }
-}
-
 pub fn snapshot_name(project: &str, key: &str) -> String {
     format!("bb-{project}-{}", &key[..16])
 }
@@ -124,14 +131,7 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
     let mut warnings = df.warnings.clone();
     let pre_from: BTreeMap<_, _> = df.pre_from_args.iter().cloned().collect();
     let mut declared: BTreeSet<&str> = pre_from.keys().map(String::as_str).collect();
-    let mut st = State {
-        env: BTreeMap::new(),
-        args: BTreeMap::new(),
-        user: "root".into(),
-        workdir: "/".into(),
-        cmd: None,
-        entrypoint: None,
-    };
+    let mut st = State::new();
     let mut steps: Vec<PlanStep> = Vec::new();
     let mut prev = String::new();
 
@@ -186,6 +186,11 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
                 h = h.field("USER").field(&st.user);
                 Op::User { user: st.user.clone() }
             }
+            Instr::Shell(argv) => {
+                h = argv.iter().fold(h.field("SHELL"), |h, a| h.field(a));
+                st.shell = Some(argv.clone());
+                Op::Shell { argv: argv.clone() }
+            }
             Instr::Run { cmd, secrets } => {
                 for s in secrets {
                     if !opts.secrets.contains(&s.id) {
@@ -203,39 +208,30 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
                 if checkpoint == Checkpoint::None {
                     checkpoint = Checkpoint::IfSlow;
                 }
-                let mut env: BTreeMap<_, _> =
-                    st.args.iter().filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v))).collect();
-                env.extend(st.env.clone());
                 Op::Run {
-                    cmd: cmd.clone(),
-                    env,
+                    cmd: st.shell_form(cmd),
+                    env: st.run_env(),
                     user: st.user.clone(),
                     workdir: st.workdir.clone(),
                     secrets: secrets.clone(),
                 }
             }
-            Instr::Copy { srcs, dest, chown, chmod, add } => {
-                let srcs = srcs.iter().map(|s| st.word(s)).collect::<Result<Vec<_>>>().map_err(at)?;
-                let dest = join(&st.workdir, &st.word(dest).map_err(at)?);
-                let chown = chown.as_deref().map(|c| st.word(c)).transpose().map_err(at)?;
-                let chmod = chmod.clone();
-                let digest = ctx.digest(&srcs).map_err(at)?;
-                let files = ctx.resolve(&srcs).map_err(at)?;
-                h = h.field(if *add { "ADD" } else { "COPY" }).field(chown.as_deref().unwrap_or(""));
-                h = h.field(chmod.as_deref().unwrap_or("")).field(srcs.join("\0")).field(&dest).field(&digest.hex);
-                context = Some(digest);
+            Instr::Copy(spec) => {
+                let (op, digest, hashed) = copy::plan_copy(spec, &st, ctx, h).map_err(at)?;
+                h = hashed;
+                context = digest;
                 if checkpoint == Checkpoint::None {
                     checkpoint = Checkpoint::IfSlow;
                 }
-                Op::Copy { files, srcs, dest, chown, chmod }
+                op
             }
             Instr::Cmd(c) => {
-                st.cmd = Some(c.clone());
+                st.cmd = Some(st.shell_form(c));
                 h = h.field("CMD").field(&step.source);
                 Op::Start
             }
             Instr::Entrypoint(e) => {
-                st.entrypoint = Some(e.clone());
+                st.entrypoint = Some(st.shell_form(e));
                 h = h.field("ENTRYPOINT").field(&step.source);
                 Op::Start
             }
@@ -276,39 +272,4 @@ pub fn plan(df: &Dockerfile, ctx: &Context, opts: &Options) -> Result<Plan> {
         env: st.env.clone(),
     });
     Ok(Plan { project: opts.project.clone(), steps, start, warnings })
-}
-
-/// Docker's ENTRYPOINT/CMD combination rules.
-fn start_command(entrypoint: Option<&CmdForm>, cmd: Option<&CmdForm>) -> Option<CmdForm> {
-    match (entrypoint, cmd) {
-        (Some(CmdForm::Shell(s)), _) => Some(CmdForm::Shell(s.clone())),
-        (Some(CmdForm::Exec(e)), Some(CmdForm::Exec(c))) => Some(CmdForm::Exec([e.clone(), c.clone()].concat())),
-        (Some(CmdForm::Exec(e)), Some(CmdForm::Shell(s))) => {
-            Some(CmdForm::Exec([e.clone(), vec!["/bin/sh".into(), "-c".into(), s.clone()]].concat()))
-        }
-        (Some(e), None) => Some(e.clone()),
-        (None, c) => c.cloned(),
-    }
-}
-
-/// Resolves `path` against `base`, keeping a trailing `/` (COPY's "into this directory").
-fn join(base: &str, path: &str) -> String {
-    let joined =
-        if path.starts_with('/') { path.to_string() } else { format!("{}/{path}", base.trim_end_matches('/')) };
-    let trailing = joined.ends_with('/') && joined.len() > 1;
-    let mut parts: Vec<&str> = Vec::new();
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    let mut out = format!("/{}", parts.join("/"));
-    if trailing && out != "/" {
-        out.push('/');
-    }
-    out
 }

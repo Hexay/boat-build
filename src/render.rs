@@ -20,7 +20,7 @@ pub fn text(plan: &Plan, checkpoint_after_secs: u64, tag: Option<&str>, cache: &
             Checkpoint::Forced => format!("yes → {}", s.snapshot),
             Checkpoint::Final => format!("final → {}", s.snapshot),
         };
-        let mut step = one_line(&s.source);
+        let mut step = one_line(s.source.lines().next().unwrap_or(""));
         if let Some(d) = &s.context {
             step = format!("{step} [{} files, {}]", d.files, bytes(d.bytes));
         }
@@ -35,7 +35,7 @@ pub fn text(plan: &Plan, checkpoint_after_secs: u64, tag: Option<&str>, cache: &
     }
     if let Some(start) = &plan.start {
         let cmd = match &start.command {
-            CmdForm::Shell(s) => s.clone(),
+            CmdForm::Shell(s) | CmdForm::Script(s) => s.clone(),
             CmdForm::Exec(argv) => serde_json::to_string(argv).unwrap_or_default(),
         };
         let _ = writeln!(out, "\nOn every boot: {cmd}  (user {}, in {})", start.user, start.workdir);

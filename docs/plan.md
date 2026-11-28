@@ -25,6 +25,12 @@ only, so the closest model is Cursor's: install once, save the disk, run `start`
 | Secrets | `RUN --mount=type=secret,id=x` with `--secret id=x,env=VAR\|src=path`. Staged in `/run` (tmpfs) for that step only, never on a command line, excluded from keys |
 | CMD/ENTRYPOINT | `boat-build-start.service`: final USER/WORKDIR/ENV, `Restart=on-failure`, enabled. Runs on new, cold resume and fork |
 | Build box | Always `--no-env --no-monitoring`. `--type` default `small`. Short `--ttl`, extended per step. Deleted on every exit path, including Ctrl-C |
+| `ADD <url>` | Downloaded on the host (once per run, `src/fetch.rs`) and uploaded in the step's COPY tar, mode 0600 as in Docker. Reason: the key must cover the content before a cache prefix is chosen, and that happens before any box exists; `curl` on the box would cost a start just to plan, and a URL-only key would reuse stale content. Without `--checksum` every build (and `--dry-run`) downloads the file and keys on its sha256, like BuildKit re-checking the URL. With `--checksum=sha256:…` the key is the checksum, so a cached build downloads nothing; a run that needs the file verifies it. Git URLs stay an error |
+| `ADD` archives | Local sources named directly (not globs, not files inside a directory source) whose first bytes are plain tar, gzip, bzip2 or xz are staged in the tar and unpacked on the box with GNU tar. A compressed file only unpacks if `tar -tf` lists entries, else it is copied as a file, as in Docker. `--chown` applies (extract to staging, `chown -R`, `cp -a`); `--chmod` with an archive is an error |
+| `RUN --mount=type=cache` | **Kept as skipped (warning).** BuildKit keeps cache mounts on the builder, outside the image. A boat build box starts fresh from a snapshot and snapshots keep everything except `/tmp` and `~/.cache`, so a cache dir either lands in every saved snapshot (paid disk, and hidden state outside the key) or is gone next build. An empty per-build mount would only hide files. The step cache and checkpoints already skip unchanged steps, so the step just writes to the target; the files stay in the snapshot |
+| SHELL | A step with its own key (`SHELL` + argv), so it invalidates everything after it. Shell-form RUN, CMD and ENTRYPOINT after it become exec form `SHELL… <command>` at plan time; exec form is untouched |
+| Heredocs | Lexed as BuildKit does for RUN/COPY/ADD. A lone `RUN <<EOF` is the script (`#!` bodies run as a temp file); otherwise the line plus its bodies go to the shell as one script. `COPY <<EOF` files are 0644, variables expanded unless the delimiter is quoted. Bodies are part of `source`, so they feed RUN keys; COPY keys hash the final content |
+| `# escape=` | `` ` `` or `\`. The lexer continues lines on it; word-processed arguments (COPY/ADD, ENV, ARG, WORKDIR, USER, FROM, `--chown`) are rewritten to `\` escapes before parsing (`words::normalize_escape`). RUN/CMD/ENTRYPOINT text goes to the shell as written |
 
 ## v1 scope
 
@@ -32,10 +38,11 @@ only, so the closest model is Cursor's: install once, save the disk, run `start`
   `--checkpoint-after`, `--dry-run` (prints each step as cached or to run, and the checkpoints).
 - `ls`: cache and tag snapshots with age, which tag uses each, and estimated $/day beyond the `allowance`.
 - `prune`: keep the latest final per tag and its checkpoint chain, plus `--keep N`. Has `--dry-run`. Also runs after each build.
-- Instructions: `FROM`, `RUN` (incl. secret mounts), `COPY`/`ADD` (local only, `--chown`), `ENV`, `ARG`,
-  `WORKDIR`, `USER`, `CMD`/`ENTRYPOINT`, plus `.dockerignore`, a `# boat: checkpoint` comment, and `\` line continuations.
-- Warned and skipped: `EXPOSE`, `VOLUME`, `LABEL`, `HEALTHCHECK`, `STOPSIGNAL`, `SHELL`.
-- Errors: multi-stage builds, `ADD <url>`, `FROM` anything other than `boat[:name]`.
+- Instructions: `FROM`, `RUN` (incl. secret mounts), `COPY`/`ADD` (`--chown`, `--chmod`; ADD also URLs with
+  `--checksum` and local archives), heredocs, `ENV`, `ARG`, `WORKDIR`, `USER`, `SHELL`, `CMD`/`ENTRYPOINT`, plus
+  `.dockerignore`, a `# boat: checkpoint` comment, line continuations and the `escape` directive.
+- Warned and skipped: `EXPOSE`, `VOLUME`, `LABEL`, `HEALTHCHECK`, `STOPSIGNAL`, `RUN --mount=type=cache|tmpfs`.
+- Errors: multi-stage builds, `COPY --from`, `ADD` of a git repository, `FROM` anything other than `boat[:name]`.
 - Later: `.cursor/environment.json` (v1.1), `devcontainer.json`, then possibly multi-stage.
 
 ## Cache keys
@@ -49,7 +56,9 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
   edit triggers a rebuild, as in Docker. ENV, WORKDIR, USER and COPY hash their expanded values. ARG hashes
   its resolved value, so a changed `--build-arg` invalidates from that ARG on, which is more conservative than Docker.
 - Comments are ignored, except `# boat: checkpoint`, which marks the step before it.
-- Not supported in v1: heredocs (`RUN <<EOF`), the `escape` directive, and variables in `FROM`.
+- COPY/ADD keys gain fields only for what plain COPY lacks (`unpack` per archive, `heredoc` dest + content, `url`
+  dest + sha256), so keys of existing Dockerfiles did not change.
+- Not supported: variables in `FROM`.
 - The file digest is sha256 over sorted (path, mode, content) after `.dockerignore`. Secret values never
   enter a key.
 - Checkpoints are named by step key, so a rebuild finds the highest `i` whose `bb-<project>-<k_i>` exists
@@ -76,15 +85,15 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 | File | Responsibility |
 |---|---|
 | `main.rs` | clap commands, wiring |
-| `dockerfile/lexer.rs` | logical lines: continuations, comments, `# boat: checkpoint`, parser directives |
-| `dockerfile/words.rs` | Docker word processing: quotes, escapes, `$VAR`/`${VAR:-x}` expansion |
-| `dockerfile/parse.rs` | instructions: JSON vs shell forms, flags (`--mount`, `--chown`), validation (supported, warned, errors) |
+| `dockerfile/lexer.rs`, `heredoc.rs` | logical lines: continuations, comments, `# boat: checkpoint`, directives; heredoc bodies |
+| `dockerfile/words.rs` | Docker word processing: quotes, escapes, `$VAR`/`${VAR:-x}` expansion, `escape` rewriting |
+| `dockerfile/parse.rs`, `run.rs`, `copy.rs`, `args.rs` | instructions: JSON vs shell forms, flags (`--mount`, `--chown`, `--checksum`), validation |
 | `dockerfile/instr.rs` | `Instr`, `Step`, `Dockerfile` types |
 | `key.rs`, `render.rs`, `error.rs` | length-prefixed key hashing; dry-run text output; error type with line numbers |
-| `context.rs` | `.dockerignore` matching, file digests, tar for COPY |
-| `plan.rs` | ARG/ENV resolution, key chain, checkpoint selection, dry-run rendering |
+| `context.rs`, `fetch.rs` | `.dockerignore` matching, file digests, archive sniffing; `ADD <url>` downloads |
+| `plan/mod.rs`, `state.rs`, `copy.rs` | ARG/ENV/SHELL resolution, key chain, checkpoint selection; COPY/ADD sources |
 | `build.rs` | execute a plan against `dyn Boat`; cleanup guard |
-| `step.rs` | RUN wrapper, COPY staging, secret staging (`/run/boat-build/secrets/<id>`) |
+| `step/mod.rs`, `copy.rs` | RUN wrapper, secret staging (`/run/boat-build/secrets/<id>`); COPY tar and archive unpacking |
 | `systemd.rs` | CMD/ENTRYPOINT unit generation |
 | `boat/mod.rs` | `Boat` trait: `new`, `exec`, `scp`, `save`, `delete`, `extend`, `list_saved`, `delete_saved` |
 | `boat/cli.rs` | `Boat` impl that calls the `boat` CLI |
@@ -193,3 +202,6 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
    checked locally (stub npm build, offline smoke). Not released: making the repo public, the `v0.1.0` tag and npm
    trusted publishing (each package must list this repo + `release.yml` on npmjs.com) wait for the user.
    `install.sh` installs into `~/.local/bin` rather than running once like estimate's.
+8. Dockerfile compat: heredocs, `ADD <url>` (+ `--checksum`), `ADD` archives, `SHELL`, `# escape=`. **Done
+   2026-11-28** (FakeBoat tests), live-tested with `--no-save`: every heredoc form, `SHELL` pipefail, URL modes,
+   gz/bz2/xz unpacking with `--chown`, and a tiny gzip non-tar copied as a file.

@@ -1,16 +1,20 @@
-use super::instr::{Base, CmdForm, Dockerfile, Instr, SecretMount, Step};
+use super::args::{cmd_form, json_array, non_empty, take_flags};
+use super::copy::parse_copy;
+use super::heredoc;
+use super::instr::{Base, Dockerfile, Heredoc, Instr, Step};
 use super::lexer::{Item, lex};
-use super::words::{escape_literal, split_raw, words};
+use super::run::parse_run;
+use super::words::{normalize_escape, split_raw, words};
 use crate::{Error, Result};
 
-const SKIPPED: &[&str] = &["EXPOSE", "VOLUME", "LABEL", "HEALTHCHECK", "STOPSIGNAL", "SHELL", "MAINTAINER", "ONBUILD"];
-const ARCHIVE_EXTS: &[&str] = &[".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst"];
+const SKIPPED: &[&str] = &["EXPOSE", "VOLUME", "LABEL", "HEALTHCHECK", "STOPSIGNAL", "MAINTAINER", "ONBUILD"];
 
 pub fn parse(src: &str) -> Result<Dockerfile> {
     let mut df = Dockerfile::default();
     let mut seen_from = false;
-    for item in lex(src)? {
-        let (line, text) = match item {
+    let lexed = lex(src)?;
+    for item in lexed.items {
+        let (line, text, heredocs) = match item {
             Item::Checkpoint { line } => {
                 match df.steps.last_mut() {
                     Some(step) => step.checkpoint = true,
@@ -18,13 +22,13 @@ pub fn parse(src: &str) -> Result<Dockerfile> {
                 }
                 continue;
             }
-            Item::Instr { line, text } => (line, text),
+            Item::Instr { line, text, heredocs } => (line, text, heredocs),
         };
         let (kw, rest) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
         let kw = kw.to_ascii_uppercase();
-        let Some(instr) = parse_instr(&kw, rest.trim(), &mut df.warnings, line).map_err(|e| e.with_line(line))? else {
-            continue;
-        };
+        let source = heredoc::source(&text, &heredocs);
+        let parsed = parse_instr(&kw, rest.trim(), heredocs, lexed.escape, &mut df.warnings, line);
+        let Some(instr) = parsed.map_err(|e| e.with_line(line))? else { continue };
         match (&instr, seen_from) {
             (Instr::Arg(args), false) => {
                 df.pre_from_args.extend(args.iter().cloned());
@@ -37,7 +41,7 @@ pub fn parse(src: &str) -> Result<Dockerfile> {
             (_, false) => return Err(Error::at(line, format!("{kw} before FROM; the first step must be FROM"))),
             _ => {}
         }
-        df.steps.push(Step { line, source: text.clone(), instr, checkpoint: false });
+        df.steps.push(Step { line, source, instr, checkpoint: false });
     }
     if !seen_from {
         return Err(Error::new("no FROM instruction"));
@@ -45,64 +49,46 @@ pub fn parse(src: &str) -> Result<Dockerfile> {
     Ok(df)
 }
 
-fn parse_instr(kw: &str, rest: &str, warnings: &mut Vec<String>, line: usize) -> Result<Option<Instr>> {
+/// `escape` only matters for word-processed arguments; RUN/CMD/ENTRYPOINT text goes to the shell as written.
+fn parse_instr(
+    kw: &str,
+    rest: &str,
+    heredocs: Vec<Heredoc>,
+    escape: char,
+    warnings: &mut Vec<String>,
+    line: usize,
+) -> Result<Option<Instr>> {
     if SKIPPED.contains(&kw) {
         warnings.push(format!("line {line}: {kw} has no effect on a boat VM and is skipped"));
         return Ok(None);
     }
     let (flags, rest) = take_flags(rest);
     let mut warn = |msg: String| warnings.push(format!("line {line}: {msg}"));
+    let words_rest = normalize_escape(rest, escape);
     let instr = match kw {
         "FROM" => {
             for (name, _) in &flags {
                 warn(format!("FROM --{name} is ignored"));
             }
-            Instr::From(parse_from(rest)?)
+            Instr::From(parse_from(&words_rest)?)
         }
-        "RUN" => {
-            let mut secrets = Vec::new();
-            for (name, value) in &flags {
-                match name.as_str() {
-                    "mount" => secrets.extend(parse_mount(value, &mut warn)?),
-                    "network" | "security" => warn(format!("RUN --{name} is ignored")),
-                    _ => return Err(Error::new(format!("unsupported flag RUN --{name}"))),
-                }
-            }
-            let cmd = cmd_form(rest)?;
-            if let CmdForm::Shell(s) = &cmd {
-                reject_heredoc(s)?;
-            }
-            Instr::Run { cmd, secrets }
-        }
-        "COPY" | "ADD" => parse_copy(kw, &flags, rest, &mut warn)?,
-        "ENV" => Instr::Env(parse_env(rest)?),
-        "ARG" => Instr::Arg(parse_arg(rest)?),
-        "WORKDIR" => Instr::Workdir(non_empty(kw, rest)?.to_string()),
-        "USER" => Instr::User(non_empty(kw, rest)?.to_string()),
+        "RUN" => parse_run(&flags, rest, heredocs, &mut warn)?,
+        "COPY" | "ADD" => parse_copy(kw, &flags, rest, heredocs, escape, &mut warn)?,
+        "ENV" => Instr::Env(parse_env(&words_rest)?),
+        "ARG" => Instr::Arg(parse_arg(&words_rest)?),
+        "WORKDIR" => Instr::Workdir(non_empty(kw, &words_rest)?.to_string()),
+        "USER" => Instr::User(non_empty(kw, &words_rest)?.to_string()),
+        "SHELL" => Instr::Shell(parse_shell(rest)?),
         "CMD" => Instr::Cmd(cmd_form(non_empty(kw, rest)?)?),
         "ENTRYPOINT" => Instr::Entrypoint(cmd_form(non_empty(kw, rest)?)?),
         _ => return Err(Error::new(format!("unknown instruction `{kw}`"))),
     };
-    if !flags.is_empty() && matches!(instr, Instr::Env(_) | Instr::Arg(_) | Instr::Workdir(_) | Instr::User(_)) {
+    let flagless =
+        matches!(instr, Instr::Env(_) | Instr::Arg(_) | Instr::Workdir(_) | Instr::User(_) | Instr::Shell(_));
+    if !flags.is_empty() && flagless {
         return Err(Error::new(format!("{kw} takes no flags")));
     }
     Ok(Some(instr))
-}
-
-/// Leading `--name=value` / `--name` tokens.
-fn take_flags(mut rest: &str) -> (Vec<(String, String)>, &str) {
-    let mut flags = Vec::new();
-    while let Some(after) = rest.strip_prefix("--") {
-        let end = after.find(char::is_whitespace).unwrap_or(after.len());
-        let (name, value) = after[..end].split_once('=').unwrap_or((&after[..end], ""));
-        flags.push((name.to_ascii_lowercase(), value.to_string()));
-        rest = after[end..].trim_start();
-    }
-    (flags, rest)
-}
-
-fn non_empty<'a>(kw: &str, rest: &'a str) -> Result<&'a str> {
-    if rest.is_empty() { Err(Error::new(format!("{kw} needs an argument"))) } else { Ok(rest) }
 }
 
 fn parse_from(rest: &str) -> Result<Base> {
@@ -124,71 +110,11 @@ fn parse_from(rest: &str) -> Result<Base> {
     }
 }
 
-fn parse_mount(spec: &str, warn: &mut impl FnMut(String)) -> Result<Option<SecretMount>> {
-    let mut kv = std::collections::BTreeMap::new();
-    for part in spec.split(',') {
-        let (k, v) = part.split_once('=').unwrap_or((part, "true"));
-        kv.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+fn parse_shell(rest: &str) -> Result<Vec<String>> {
+    match json_array(rest) {
+        Some(argv) if !argv.is_empty() => Ok(argv),
+        _ => Err(Error::new("SHELL needs a JSON array, like `SHELL [\"/bin/bash\", \"-c\"]`")),
     }
-    match kv.get("type").map(String::as_str).unwrap_or("bind") {
-        "secret" => {
-            let target = kv.get("target").or(kv.get("dst")).or(kv.get("destination")).cloned();
-            let id = match (kv.get("id"), &target) {
-                (Some(id), _) => id.clone(),
-                (None, Some(t)) => t.rsplit('/').next().unwrap_or(t).to_string(),
-                (None, None) => return Err(Error::new("secret mount needs `id` or `target`")),
-            };
-            let env = kv.get("env").cloned();
-            // As in BuildKit, `env=` without `target=` gives only the variable, no file.
-            let target = match (target, &env) {
-                (Some(t), _) => t,
-                (None, Some(_)) => String::new(),
-                (None, None) => format!("/run/secrets/{id}"),
-            };
-            let required = kv.get("required").is_some_and(|v| v == "true");
-            Ok(Some(SecretMount { id, target, env, required }))
-        }
-        t @ ("cache" | "tmpfs") => {
-            warn(format!("RUN --mount=type={t} is ignored; the step runs without it"));
-            Ok(None)
-        }
-        t => Err(Error::new(format!("RUN --mount=type={t} is not supported"))),
-    }
-}
-
-fn parse_copy(kw: &str, flags: &[(String, String)], rest: &str, warn: &mut impl FnMut(String)) -> Result<Instr> {
-    let (mut chown, mut chmod) = (None, None);
-    for (name, value) in flags {
-        match name.as_str() {
-            "chown" => chown = Some(value.clone()),
-            "chmod" => chmod = Some(value.clone()),
-            "from" => return Err(Error::new(format!("{kw} --from needs multi-stage builds, which are not supported"))),
-            "link" => warn(format!("{kw} --link is ignored")),
-            _ => return Err(Error::new(format!("unsupported flag {kw} --{name}"))),
-        }
-    }
-    let mut args = match cmd_form(rest)? {
-        CmdForm::Exec(parts) => parts.iter().map(|p| escape_literal(p)).collect(),
-        CmdForm::Shell(s) => split_raw(&s)?,
-    };
-    if args.len() < 2 {
-        return Err(Error::new(format!("{kw} needs at least one source and a destination")));
-    }
-    reject_heredoc(rest)?;
-    let dest = args.pop().unwrap();
-    let add = kw == "ADD";
-    if add {
-        for src in &args {
-            let lower = src.to_ascii_lowercase();
-            if lower.contains("://") || lower.starts_with("git@") {
-                return Err(Error::new(format!("ADD from a URL is not supported (`{src}`); use RUN curl")));
-            }
-            if ARCHIVE_EXTS.iter().any(|ext| lower.ends_with(ext)) {
-                return Err(Error::new(format!("ADD does not unpack archives here (`{src}`); COPY it, then RUN tar")));
-            }
-        }
-    }
-    Ok(Instr::Copy { srcs: args, dest, chown, chmod, add })
 }
 
 fn parse_env(rest: &str) -> Result<Vec<(String, String)>> {
@@ -214,33 +140,4 @@ fn parse_arg(rest: &str) -> Result<Vec<(String, Option<String>)>> {
             None => (t, None),
         })
         .collect())
-}
-
-/// JSON array → exec form; anything else (including invalid JSON) is shell form, as in Docker.
-fn cmd_form(rest: &str) -> Result<CmdForm> {
-    let t = rest.trim();
-    if t.starts_with('[')
-        && let Ok(parts) = serde_json::from_str::<Vec<String>>(t)
-    {
-        return Ok(CmdForm::Exec(parts));
-    }
-    if t.is_empty() {
-        return Err(Error::new("missing command"));
-    }
-    Ok(CmdForm::Shell(t.to_string()))
-}
-
-fn reject_heredoc(s: &str) -> Result<()> {
-    let last = s.split_whitespace().last().unwrap_or("");
-    let is_marker = |w: &str| {
-        w.strip_prefix("<<")
-            .map(|m| {
-                m.trim_start_matches('-').trim_matches(['"', '\'']).chars().all(|c| c.is_alphanumeric() || c == '_')
-            })
-            .is_some_and(|ok| ok && w.len() > 2)
-    };
-    if s.trim_start().starts_with("<<") || is_marker(last) {
-        return Err(Error::new("heredocs (`<<EOF`) are not supported yet"));
-    }
-    Ok(())
 }
