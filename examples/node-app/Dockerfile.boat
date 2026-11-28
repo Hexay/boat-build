@@ -1,0 +1,15 @@
+FROM boat
+ARG NODE_MAJOR=22
+ENV APP_DIR=/srv/app PORT=3000
+
+RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - \
+ && apt-get install -y nodejs
+# boat: checkpoint
+
+WORKDIR $APP_DIR
+COPY package.json ./
+RUN --mount=type=secret,id=npm,target=/root/.npmrc npm install
+COPY . .
+EXPOSE 3000
+USER user
+CMD ["node", "server.js"]
