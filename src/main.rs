@@ -1,9 +1,10 @@
-use boat_build::boat::Stream;
 use boat_build::boat::cli::CliBoat;
+use boat_build::boat::{Boat, Saved, Stream};
 use boat_build::build::{self, BuildOptions, Event};
 use boat_build::context::Context;
+use boat_build::dockerfile::{Base, Instr};
 use boat_build::plan::{self, Options, project_slug};
-use boat_build::{Error, Result, dockerfile, render};
+use boat_build::{Error, Result, cache, dockerfile, render};
 use clap::{Parser, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -102,11 +103,26 @@ fn build(args: BuildArgs) -> Result<()> {
         Some(t) => t.clone(),
         None => ctx.root().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
     };
+    let offline = args.dry_run || args.json;
+    // A dry run still works without a boat login; it just cannot see the cache.
+    let boat = match CliBoat::new(args.org.clone()) {
+        Ok(b) => Ok(b),
+        Err(e) if offline => Err(e.to_string()),
+        Err(e) => return Err(e),
+    };
+    let base = match &df.steps.first().map(|s| &s.instr) {
+        Some(Instr::From(Base::Snapshot(name))) => Some(name.clone()),
+        _ => None,
+    };
+    let snapshot_identity = match (&base, &boat) {
+        (Some(name), Ok(b)) => Some(base_identity(b, name)?),
+        _ => None,
+    };
     let opts = Options {
         project: project_slug(&project_name),
         build_args: args.build_args.iter().map(|kv| parse_kv(kv, "--build-arg")).collect::<Result<BTreeMap<_, _>>>()?,
         secrets: args.secrets.iter().map(|s| secret_id(s)).collect::<Result<BTreeSet<_>>>()?,
-        snapshot_identity: None,
+        snapshot_identity,
     };
     let plan = plan::plan(&df, &ctx, &opts).map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
     if args.json {
@@ -114,15 +130,23 @@ fn build(args: BuildArgs) -> Result<()> {
         return Ok(());
     }
     if args.dry_run {
-        print!("{}", render::text(&plan, args.checkpoint_after, args.tag.as_deref()));
+        let view = match &boat {
+            _ if args.no_cache || args.pull => Err("--no-cache/--pull".to_string()),
+            Ok(b) => cache::ready(b, &plan.project).map(|r| cache::longest_prefix(&plan, &r)).map_err(|e| e.to_string()),
+            Err(e) => Err(e.clone()),
+        };
+        print!("{}", render::text(&plan, args.checkpoint_after, args.tag.as_deref(), &view));
         return Ok(());
     }
+    let boat = boat.map_err(Error::new)?;
     for w in &plan.warnings {
         eprintln!("boat-build: warning: {w}");
     }
     build::install_interrupt_handler();
-    let boat = CliBoat::new(args.org.clone());
     let build_opts = BuildOptions {
+        use_cache: !(args.no_cache || args.pull),
+        checkpoint_after: Duration::from_secs(args.checkpoint_after),
+        poll: Duration::from_secs(3),
         box_type: args.box_type,
         ttl_secs: BUILD_TTL_SECS,
         keepalive: Duration::from_secs(15 * 60),
@@ -134,8 +158,10 @@ fn build(args: BuildArgs) -> Result<()> {
     let started = Instant::now();
     let outcome = build::build(&plan, &ctx, &boat, &build_opts, &mut print_event)?;
     eprintln!("boat-build: done in {:.0}s", started.elapsed().as_secs_f64());
+    let result = args.tag.as_deref().unwrap_or(plan.final_snapshot());
     match outcome.saved.last() {
-        Some(name) => println!("saved {}; start a box with: boat new --from {name}", outcome.saved.join(", ")),
+        _ if outcome.up_to_date => println!("up to date; start a box with: boat new --from {result}"),
+        Some(_) => println!("saved {}; start a box with: boat new --from {result}", outcome.saved.join(", ")),
         None => println!("all steps succeeded (--no-save: nothing saved)"),
     }
     if let Some(id) = outcome.kept_box {
@@ -191,12 +217,22 @@ fn secret_id(spec: &str) -> Result<String> {
     }
 }
 
+/// boat's saved-snapshot name rule (`^[a-z0-9][a-z0-9-]{0,62}$`); `bb-` is the cache's namespace.
 fn check_tag(tag: &str) -> Result<()> {
-    let ok = !tag.is_empty()
-        && tag.len() <= 120
+    let ok = tag.len() <= 63
+        && tag.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && !tag.starts_with("bb-")
-        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if ok { Ok(()) } else { Err(Error::new(format!("bad tag `{tag}`: use [A-Za-z0-9._-], up to 120 chars, not starting with bb-"))) }
+        && tag.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if ok { Ok(()) } else { Err(Error::new(format!("bad tag `{tag}`: use [a-z0-9-], up to 63 chars, not starting with - or bb-"))) }
+}
+
+/// The base's artifact id goes into the FROM key, so re-saving the base invalidates the cache.
+fn base_identity(boat: &CliBoat, name: &str) -> Result<String> {
+    match boat.get_saved(name)? {
+        Some(Saved { status, snapshot_id: Some(id), .. }) if status == "ready" => Ok(id),
+        Some(s) => Err(Error::new(format!("FROM boat:{name}: the saved snapshot is {}, not ready", s.status))),
+        None => Err(Error::new(format!("FROM boat:{name}: no saved snapshot with that name"))),
+    }
 }
 
 fn parse_duration(s: &str) -> std::result::Result<u64, String> {

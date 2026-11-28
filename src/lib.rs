@@ -2,6 +2,7 @@
 
 pub mod boat;
 pub mod build;
+pub mod cache;
 pub mod context;
 pub mod dockerfile;
 pub mod error;
