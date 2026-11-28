@@ -79,7 +79,11 @@ pub fn build(
     if let Some(k) = cached.filter(|&k| k > 0) {
         log(Event::Info(format!("cached: steps 1-{k} ({})", plan.steps[k].snapshot)));
     }
-    if done && (!opts.save || opts.tag.is_none()) && !opts.keep_box {
+    let tag_current = || match (opts.save, opts.tag.as_deref()) {
+        (true, Some(tag)) => tag_holds(boat, tag, plan.final_snapshot()),
+        _ => Ok(true),
+    };
+    if done && !opts.keep_box && tag_current()? {
         outcome.up_to_date = true;
         return Ok(outcome);
     }
@@ -218,6 +222,13 @@ fn sh(boat: &dyn Boat, id: &str, command: &str, what: &str, log: &mut dyn FnMut(
     }
 }
 
+/// Whether `tag` already holds the build whose final cache name is `final_name`, per its manifest.
+fn tag_holds(boat: &dyn Boat, tag: &str, final_name: &str) -> Result<bool> {
+    let Some(saved) = boat.get_saved(tag)?.filter(|s| s.status == "ready") else { return Ok(false) };
+    let Some(id) = saved.snapshot_id else { return Ok(false) };
+    Ok(boat.manifest(&id)?.is_some_and(|m| m.snapshot == final_name))
+}
+
 /// Stops the box (a stop takes a complete snapshot, see docs/plan.md) and starts saving each name.
 fn save<'n>(
     boat: &dyn Boat,
@@ -226,6 +237,7 @@ fn save<'n>(
     saves: &mut Vec<String>,
     log: &mut dyn FnMut(Event),
 ) -> Result<()> {
+    sh(boat, id, &step::scrub_exec_logs(), "scrub exec logs", log)?;
     log(Event::Info("stopping the build box for a complete snapshot".into()));
     boat.stop(id)?;
     for name in names {

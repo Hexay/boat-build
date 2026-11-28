@@ -137,6 +137,19 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
   (`__system__/etc/boat-build/manifest.json`). Snapshots also carry `.base-image-version` (a UUID), which differed
   on each of three boxes in five minutes, so hosts may run different base builds. Not yet used.
 
+### Live save path (2026-11-28, paid account, everything deleted afterwards)
+
+- `examples/node-app` as tag `bbuild-smoke`: cold build 461–481 s (198 s with `--no-save`, so stops and saves add
+  ~4 min). An unchanged rebuild took 140 s just to re-save the tag; now 1 s with no box, because the tag's manifest
+  already names the final. An edit to `server.js` rebuilt from the Node checkpoint in ~275 s. Boxes from the tag
+  served the app via the CMD service as `user`.
+- **S9: boat writes each streaming exec's stdout/stderr to `~/.ascii/processes/<pid>.{log,err.log}`**, even with
+  `--no-monitoring`, and snapshots keep `/home`. Every step's output, including a printed secret, ended up in the
+  snapshots. `save()` now runs `rm -rf ~/.ascii/processes` first (`step::scrub_exec_logs`). Short execs don't
+  create it. A step that echoes its secret then left no trace in the checkpoint or the tag.
+- When checking for leaks, never put the secret on a `sudo` command line: sudo logs it to `/var/log/auth.log`
+  (that caused a false positive).
+
 ### From boat's OpenAPI (`docs.boat.dev/openapi/boat-v1.yaml`, read 2026-11-28)
 
 - Saved names must match `^[a-z0-9][a-z0-9-]{0,62}$`, so `-t` follows that rule too. The cache names fit (≤60 chars).
