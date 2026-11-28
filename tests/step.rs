@@ -2,7 +2,8 @@ use base64::Engine;
 use boat_build::context::Context;
 use boat_build::dockerfile::CmdForm;
 use boat_build::plan::Op;
-use boat_build::step::{run, sq};
+use boat_build::shell::sq;
+use boat_build::step::run;
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -46,7 +47,7 @@ fn run_script_is_embedded_not_requoted() {
         workdir: "/srv/my app".into(),
         secrets: vec![],
     };
-    let cmd = run(4, &op).unwrap();
+    let cmd = run(4, &op, &[]).unwrap();
     assert!(cmd.ends_with("sudo -H -u 'user' '/tmp/boat-build/run-4.sh'"), "{cmd}");
     let b64 = cmd.split("echo ").nth(1).unwrap().split(' ').next().unwrap();
     let script = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();

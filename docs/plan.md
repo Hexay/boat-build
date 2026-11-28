@@ -156,6 +156,10 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
    works on the trial) and `--keep-box`. Live-tested on `examples/node-app` with `--no-save`.
 4. M3: checkpoints, cache lookup, tags. **Code done 2026-11-28** (FakeBoat tests; API dry-run checked live).
    A cached rebuild on boat still needs a paid account.
-5. M4: secrets, CMD unit.
+5. M4: secrets, CMD unit. **Done 2026-11-28**, live-tested on the trial with `--no-save`. Secrets travel by `boat scp`
+   to `/dev/shm`, move to `/run/boat-build/secrets/<step>` (owned by the step user, mode 400) and are bind-mounted
+   in `unshare --mount` for that step only (`src/secrets.rs`). `env=` without `target=` gives only the variable, as
+   in BuildKit. A WORKDIR that USER creates belongs to that user, also as in BuildKit. The CMD unit runs with
+   systemd's default PATH, which matches the sudo PATH RUN steps get.
 6. M5: `ls`, `prune`.
 7. M6: README, release v0.1.0.

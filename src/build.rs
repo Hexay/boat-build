@@ -2,7 +2,8 @@ use crate::boat::{Boat, BoxSpec, Stream};
 use crate::context::Context;
 use crate::dockerfile::Base;
 use crate::plan::{Checkpoint, Op, Plan, PlanStep};
-use crate::{Error, Result, cache, step};
+use crate::{Error, Result, cache, secrets, shell, step};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -33,7 +34,11 @@ pub struct BuildOptions {
     pub checkpoint_after: Duration,
     /// How often to ask whether a save is ready.
     pub poll: Duration,
+    /// `--secret` values by id; they never enter the plan or a key.
+    pub secrets: Secrets,
 }
+
+pub type Secrets = BTreeMap<String, Vec<u8>>;
 
 pub enum Event<'a> {
     Info(String),
@@ -135,7 +140,7 @@ fn run_steps(
         }
         log(Event::Step { index: s.index, total, source: &s.source });
         let started = Instant::now();
-        run_op(ctx, boat, id, s, log)?;
+        run_op(ctx, boat, id, s, &opts.secrets, log)?;
         let took = started.elapsed();
         log(Event::StepDone { index: s.index, secs: took.as_secs_f64() });
         let due = match s.checkpoint {
@@ -154,19 +159,28 @@ fn run_steps(
     sh(boat, id, &step::finalize(plan, &opts.version), "finalize", log)
 }
 
-fn run_op(ctx: &Context, boat: &dyn Boat, id: &str, s: &PlanStep, log: &mut dyn FnMut(Event)) -> Result<()> {
+fn run_op(ctx: &Context, boat: &dyn Boat, id: &str, s: &PlanStep, given: &Secrets, log: &mut dyn FnMut(Event)) -> Result<()> {
     let what = format!("line {}", s.line);
     match &s.op {
-        Op::Run { .. } => sh(boat, id, &step::run(s.index, &s.op)?, &what, log),
+        Op::Run { .. } => {
+            let staged = secrets::staged(s.index, &s.op, given);
+            for (n, st) in staged.iter().enumerate() {
+                let local = secrets::local_file(&given[&st.mount.id], s.index, n)?;
+                let sent = boat.upload(id, &local, &st.remote);
+                let _ = std::fs::remove_file(&local);
+                sent.map_err(|e| e.with_line(s.line))?;
+            }
+            sh(boat, id, &step::run(s.index, &s.op, &staged)?, &what, log)
+        }
         Op::Copy { .. } => {
-            let local = std::env::temp_dir().join(format!("boat-build-{}-{}.tar", std::process::id(), s.index));
+            let local = shell::local_temp(&format!("copy-{}.tar", s.index));
             let sent = step::copy_tar(ctx, &s.op, &local)
                 .and_then(|n| boat.upload(id, &local, &step::copy_remote_tar(s.index)).map(|()| n));
             let _ = std::fs::remove_file(&local);
             log(Event::Info(format!("copied {} files", sent.map_err(|e| e.with_line(s.line))?)));
             sh(boat, id, &step::copy_extract(s.index), &what, log)
         }
-        Op::Workdir { path } => sh(boat, id, &step::workdir(path), &what, log),
+        Op::Workdir { path, user } => sh(boat, id, &step::workdir(path, user), &what, log),
         Op::From { .. } | Op::Env { .. } | Op::User { .. } | Op::Arg | Op::Start => Ok(()),
     }
 }

@@ -1,49 +1,33 @@
-//! Remote commands for each step. Scripts travel base64-encoded inside the exec command, so no RUN text is
-//! ever re-quoted; they land in `/tmp/boat-build`, which snapshots do not keep.
+//! Remote commands for each step (shell text helpers in `shell`).
 
 use crate::context::Context;
-use crate::dockerfile::CmdForm;
 use crate::plan::{Op, Plan};
-use crate::{Error, Result};
-use base64::Engine;
+use crate::secrets::{self, Staged};
+use crate::shell::{REMOTE_DIR, exports, install, script, split_user, sq, sudo_user};
+use crate::{Error, Result, systemd};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const REMOTE_DIR: &str = "/tmp/boat-build";
-
-/// POSIX single-quoting.
-pub fn sq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// A command that writes `content` to `path` as root with `mode`, without quoting `content`.
-fn install(path: &str, content: &str, mode: &str) -> String {
-    let b64 = base64::engine::general_purpose::STANDARD.encode(content);
-    format!(
-        "sudo mkdir -p {dir} && echo {b64} | base64 -d | sudo tee {p} >/dev/null && sudo chmod {mode} {p}",
-        dir = sq(Path::new(path).parent().and_then(|p| p.to_str()).unwrap_or("/")),
-        p = sq(path),
-    )
-}
-
-fn exports(env: &BTreeMap<String, String>) -> String {
-    env.iter().map(|(k, v)| format!("export {k}={}\n", sq(v))).collect()
-}
-
-/// Docker runs shell-form RUN as `/bin/sh -c`; exec form runs the argv directly.
-pub fn run(index: usize, op: &Op) -> Result<String> {
+/// A RUN step; with secrets, it runs through the root wrapper in `secrets`.
+pub fn run(index: usize, op: &Op, staged: &[Staged]) -> Result<String> {
     let Op::Run { cmd, env, user, workdir, .. } = op else { return Err(Error::new("run() needs a RUN op")) };
-    let exec = match cmd {
-        CmdForm::Shell(s) => format!("exec /bin/sh -c {}", sq(s)),
-        CmdForm::Exec(argv) => format!("exec {}", argv.iter().map(|a| sq(a)).collect::<Vec<_>>().join(" ")),
-    };
-    let script = format!("#!/bin/sh\ncd {} || exit 1\n{}{exec}\n", sq(workdir), exports(env));
     let path = format!("{REMOTE_DIR}/run-{index}.sh");
-    Ok(format!("{} && sudo -H -u {} {}", install(&path, &script, "755"), sq(user), sq(&path)))
+    let user_script = install(&path, &script(workdir, env, &secrets::env_lines(index, staged), cmd), "755");
+    if staged.is_empty() {
+        return Ok(format!("{user_script} && {} {}", sudo_user(user), sq(&path)));
+    }
+    let (wrapper, mounter) = secrets::scripts(index, user, staged, &path);
+    let (wp, mp) = (secrets::wrapper_path(index), secrets::mounter_path(index));
+    Ok(format!("{user_script} && {} && {} && sudo {}", install(&mp, &mounter, "700"), install(&wp, &wrapper, "700"), sq(&wp)))
 }
 
-pub fn workdir(path: &str) -> String {
-    format!("sudo mkdir -p {}", sq(path))
+/// As in BuildKit, a directory WORKDIR creates belongs to the current USER.
+pub fn workdir(path: &str, user: &str) -> String {
+    let p = sq(path);
+    match split_user(user) {
+        ("root", _) => format!("sudo mkdir -p {p}"),
+        (u, g) => format!("[ -d {p} ] || {{ sudo mkdir -p {p} && sudo chown {}{} {p}; }}", sq(u), g.map(|g| format!(":{}", sq(g))).unwrap_or_default()),
+    }
 }
 
 pub fn copy_remote_tar(index: usize) -> String {
@@ -95,7 +79,7 @@ pub fn copy_tar(ctx: &Context, op: &Op, out: &Path) -> Result<usize> {
     Ok(map.len())
 }
 
-/// Written at the end of every build: the final ENV for login shells, and a manifest for traceability.
+/// Written at the end of every build: the final ENV for login shells, the CMD unit, and a manifest.
 pub fn finalize(plan: &Plan, version: &str) -> String {
     let env = plan.steps.iter().fold(BTreeMap::new(), |mut acc, s| {
         if let Op::Env { vars } = &s.op {
@@ -109,17 +93,23 @@ pub fn finalize(plan: &Plan, version: &str) -> String {
         "project": plan.project,
         "key": plan.steps.last().map(|s| s.key.as_str()),
         "snapshot": plan.final_snapshot(),
+        "start": plan.start.as_ref().map(|_| systemd::UNIT),
     });
     let profile = "[ -r /etc/boat-build/env.sh ] && . /etc/boat-build/env.sh\n";
-    [
+    let mut cmds = vec![
         install("/etc/boat-build/env.sh", &exports(&env), "644"),
         install("/etc/profile.d/boat-build.sh", profile, "644"),
         install("/etc/boat-build/manifest.json", &manifest.to_string(), "644"),
-        format!("{} | sudo tee /etc/boat-build/base-fingerprint >/dev/null", FINGERPRINT),
+    ];
+    if let Some(start) = &plan.start {
+        cmds.extend(systemd::install_commands(&plan.project, start));
+    }
+    cmds.extend([
+        format!("{FINGERPRINT} | sudo tee /etc/boat-build/base-fingerprint >/dev/null"),
         format!("sudo rm -rf {REMOTE_DIR}"),
         "sync".into(),
-    ]
-    .join(" && ")
+    ]);
+    cmds.join(" && ")
 }
 
 /// See docs/plan.md, spike S1. Excludes /opt/ascii-agent, which upgrades itself.

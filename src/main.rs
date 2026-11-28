@@ -4,7 +4,7 @@ use boat_build::build::{self, BuildOptions, Event};
 use boat_build::context::Context;
 use boat_build::dockerfile::{Base, Instr};
 use boat_build::plan::{self, Options, project_slug};
-use boat_build::{Error, Result, cache, dockerfile, render};
+use boat_build::{Error, Result, cache, dockerfile, render, secrets};
 use clap::{Parser, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -139,6 +139,7 @@ fn build(args: BuildArgs) -> Result<()> {
         return Ok(());
     }
     let boat = boat.map_err(Error::new)?;
+    let secret_values = args.secrets.iter().map(|s| secrets::read_spec(s)).collect::<Result<BTreeMap<_, _>>>()?;
     for w in &plan.warnings {
         eprintln!("boat-build: warning: {w}");
     }
@@ -147,6 +148,7 @@ fn build(args: BuildArgs) -> Result<()> {
         use_cache: !(args.no_cache || args.pull),
         checkpoint_after: Duration::from_secs(args.checkpoint_after),
         poll: Duration::from_secs(3),
+        secrets: secret_values,
         box_type: args.box_type,
         ttl_secs: BUILD_TTL_SECS,
         keepalive: Duration::from_secs(15 * 60),
@@ -207,7 +209,7 @@ fn parse_kv(kv: &str, flag: &str) -> Result<(String, String)> {
     }
 }
 
-/// `id=ID,env=VAR` or `id=ID,src=PATH`; only the id matters until M4 stages the value.
+/// The id of `id=ID,env=VAR` or `id=ID,src=PATH`; planning needs no value, so a dry run works without it.
 fn secret_id(spec: &str) -> Result<String> {
     let fields: BTreeMap<_, _> = spec.split(',').filter_map(|p| p.split_once('=')).collect();
     let id = fields.get("id").filter(|v| !v.is_empty());

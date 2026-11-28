@@ -136,9 +136,15 @@ fn parse_mount(spec: &str, warn: &mut impl FnMut(String)) -> Result<Option<Secre
                 (None, Some(t)) => t.rsplit('/').next().unwrap_or(t).to_string(),
                 (None, None) => return Err(Error::new("secret mount needs `id` or `target`")),
             };
-            let target = target.unwrap_or_else(|| format!("/run/secrets/{id}"));
+            let env = kv.get("env").cloned();
+            // As in BuildKit, `env=` without `target=` gives only the variable, no file.
+            let target = match (target, &env) {
+                (Some(t), _) => t,
+                (None, Some(_)) => String::new(),
+                (None, None) => format!("/run/secrets/{id}"),
+            };
             let required = kv.get("required").is_some_and(|v| v == "true");
-            Ok(Some(SecretMount { id, target, env: kv.get("env").cloned(), required }))
+            Ok(Some(SecretMount { id, target, env, required }))
         }
         t @ ("cache" | "tmpfs") => {
             warn(format!("RUN --mount=type={t} is ignored; the step runs without it"));
