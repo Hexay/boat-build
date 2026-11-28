@@ -1,9 +1,12 @@
-//! The saved-snapshot endpoints the boat CLI lacks (`GET /api/v1/saved-snapshots[/{name}]`).
+//! The endpoints the boat CLI lacks: saved-snapshot list/get/delete, and reading a file out of a snapshot.
 
-use super::Saved;
+use super::{Allowance, Manifest, Saved};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::time::Duration;
+
+/// Where a snapshot's file API puts `/etc/boat-build/manifest.json` (spike S7: system paths sit under `__system__/`).
+const MANIFEST_PATH: &str = "__system__/etc/boat-build/manifest.json";
 
 pub struct Api {
     base: String,
@@ -28,35 +31,76 @@ impl Api {
     }
 
     pub fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>> {
-        let v = self.get(&format!("/saved-snapshots?namePrefix={prefix}"))?.unwrap_or_default();
+        let v = self.json("GET", &format!("/saved-snapshots?namePrefix={prefix}"))?.unwrap_or_default();
         serde_json::from_value(v["snapshots"].clone()).map_err(|e| Error::new(format!("saved-snapshot list: {e}")))
     }
 
+    pub fn allowance(&self) -> Result<Option<Allowance>> {
+        let v = self.json("GET", "/saved-snapshots?name=-")?.unwrap_or_default();
+        Ok(serde_json::from_value(v["allowance"].clone()).ok())
+    }
+
     pub fn get_saved(&self, name: &str) -> Result<Option<Saved>> {
-        let Some(v) = self.get(&format!("/saved-snapshots/{name}"))? else { return Ok(None) };
+        let Some(v) = self.json("GET", &format!("/saved-snapshots/{name}"))? else { return Ok(None) };
         serde_json::from_value(v["snapshot"].clone()).map(Some).map_err(|e| Error::new(format!("saved snapshot {name}: {e}")))
     }
 
-    /// `Ok(None)` on 404.
-    fn get(&self, path: &str) -> Result<Option<Value>> {
-        let mut req = self.agent.get(format!("{}{path}", self.base)).header("Authorization", format!("Bearer {}", self.token));
-        if let Some(org) = &self.org {
-            req = req.header("X-Boat-Org", org);
+    pub fn delete_saved(&self, name: &str) -> Result<bool> {
+        match self.call("DELETE", &format!("/saved-snapshots/{name}"))? {
+            (409, _) => Ok(false),
+            (s, body) => check(s, &body, name).map(|_| true),
         }
-        let mut resp = req.call().map_err(|e| Error::new(format!("boat API {path}: {e}")))?;
-        let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().map_err(|e| Error::new(format!("boat API {path}: {e}")))?;
-        if status == 404 {
-            return Ok(None);
-        }
-        let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        if !(200..300).contains(&status) {
-            let msg = v["error"]["message"].as_str().or(v["message"].as_str()).unwrap_or("request failed");
-            let code = v["error"]["code"].as_str().or(v["code"].as_str()).unwrap_or("");
-            return Err(Error::new(format!("boat API {path}: {status} {msg} {code}").trim_end().to_string()));
-        }
-        Ok(Some(v))
     }
+
+    pub fn manifest(&self, snapshot_id: &str) -> Result<Option<Manifest>> {
+        let path = format!("/snapshots/{snapshot_id}/files?path={MANIFEST_PATH}");
+        match self.call("GET", &path)? {
+            (404, _) => Ok(None),
+            (s, body) => {
+                check(s, &body, &path)?;
+                Ok(serde_json::from_str(&body).ok())
+            }
+        }
+    }
+
+    /// `Ok(None)` on 404.
+    fn json(&self, method: &str, path: &str) -> Result<Option<Value>> {
+        match self.call(method, path)? {
+            (404, _) => Ok(None),
+            (s, body) => check(s, &body, path).map(Some),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str) -> Result<(u16, String)> {
+        let url = format!("{}{path}", self.base);
+        let auth = format!("Bearer {}", self.token);
+        let fail = |e: ureq::Error| Error::new(format!("boat API {path}: {e}"));
+        let mut resp = match method {
+            "DELETE" => self.with_org(self.agent.delete(&url).header("Authorization", &auth)).call(),
+            _ => self.with_org(self.agent.get(&url).header("Authorization", &auth)).call(),
+        }
+        .map_err(fail)?;
+        let status = resp.status().as_u16();
+        Ok((status, resp.body_mut().read_to_string().map_err(fail)?))
+    }
+
+    fn with_org<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match &self.org {
+            Some(org) => req.header("X-Boat-Org", org),
+            None => req,
+        }
+    }
+}
+
+/// A 2xx body as JSON, else boat's error envelope as an error.
+fn check(status: u16, body: &str, what: &str) -> Result<Value> {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(v);
+    }
+    let msg = v["error"]["message"].as_str().or(v["message"].as_str()).unwrap_or("request failed");
+    let code = v["error"]["code"].as_str().or(v["code"].as_str()).unwrap_or("");
+    Err(Error::new(format!("boat API {what}: {status} {msg} {code}").trim_end().to_string()))
 }
 
 fn cli_login() -> Result<(String, String)> {

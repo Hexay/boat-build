@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use boat_build::boat::{Boat, BoxSpec, Saved, Stream};
+use boat_build::boat::{Allowance, Boat, BoxSpec, Manifest, Saved, Stream};
 use boat_build::build::{BuildOptions, Outcome, build};
 use boat_build::context::Context;
 use boat_build::plan::{Options, Plan, plan};
@@ -25,6 +25,9 @@ pub struct FakeBoat {
     pub uploads: Mutex<Vec<(String, Vec<u8>)>>,
     /// Every exec command, verbatim.
     pub commands: Mutex<Vec<String>>,
+    /// Saved snapshot name -> createdAt, and -> manifest.
+    pub created: Mutex<BTreeMap<String, String>>,
+    pub manifests: Mutex<BTreeMap<String, Manifest>>,
 }
 
 impl FakeBoat {
@@ -106,12 +109,33 @@ impl Boat for FakeBoat {
     fn get_saved(&self, name: &str) -> Result<Option<Saved>> {
         Ok(self.saved.lock().unwrap().get(name).map(|st| self.entry(name, st)))
     }
+    fn delete_saved(&self, name: &str) -> Result<bool> {
+        self.log(format!("delete_saved {name}"));
+        Ok(self.saved.lock().unwrap().remove(name).is_some())
+    }
+    fn allowance(&self) -> Result<Option<Allowance>> {
+        Ok(None)
+    }
+    fn manifest(&self, snapshot_id: &str) -> Result<Option<Manifest>> {
+        let name = snapshot_id.strip_prefix("snap_").unwrap_or(snapshot_id);
+        Ok(self.manifests.lock().unwrap().get(name).cloned())
+    }
 }
 
 impl FakeBoat {
     fn entry(&self, name: &str, status: &str) -> Saved {
         let error = (status == "failed").then(|| "disk full".to_string());
-        Saved { name: name.into(), status: status.into(), error, snapshot_id: Some(format!("snap_{name}")) }
+        let created_at = self.created.lock().unwrap().get(name).cloned();
+        Saved { name: name.into(), status: status.into(), error, snapshot_id: Some(format!("snap_{name}")), created_at, size_bytes: None }
+    }
+
+    /// Adds a ready saved snapshot created at `created` (ISO text), with the manifest a finished build writes.
+    pub fn put(&self, name: &str, created: &str, manifest: Option<Manifest>) {
+        self.saved.lock().unwrap().insert(name.into(), "ready".into());
+        self.created.lock().unwrap().insert(name.into(), created.into());
+        if let Some(m) = manifest {
+            self.manifests.lock().unwrap().insert(name.into(), m);
+        }
     }
 }
 
