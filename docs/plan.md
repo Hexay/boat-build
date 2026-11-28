@@ -127,6 +127,16 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 - `step.rs` parses the S6 JSONL events, which gives exact exit codes and separate stdout and stderr streams.
 - Still to verify on a paid account: `new --from` across sizes, and stop → save → resume end to end.
 
+### Spikes S7–S8 (2026-11-28, trial, boxes deleted)
+
+- **`boat stop` returns while the stop is `pending`** (S8: completed after ~8 s on `small`). `CliBoat::stop` polls
+  `boat stop ID --status STOP_ID` until `completed`, so no save races the stop's snapshot. `failing` keeps
+  waiting (boat retries); `superseded` is an error. `tests/live.rs` (`--ignored`) checks this.
+- A resume right after a stop is warm: 0.9 s, same `uptime -s`.
+- `GET /snapshots/{id}/files?path=` is rooted at `/home/user`; system paths sit under `__system__/`
+  (`__system__/etc/boat-build/manifest.json`). Snapshots also carry `.base-image-version` (a UUID), which differed
+  on each of three boxes in five minutes, so hosts may run different base builds. Not yet used.
+
 ### From boat's OpenAPI (`docs.boat.dev/openapi/boat-v1.yaml`, read 2026-11-28)
 
 - Saved names must match `^[a-z0-9][a-z0-9-]{0,62}$`, so `-t` follows that rule too. The cache names fit (≤60 chars).
@@ -161,5 +171,9 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
    in `unshare --mount` for that step only (`src/secrets.rs`). `env=` without `target=` gives only the variable, as
    in BuildKit. A WORKDIR that USER creates belongs to that user, also as in BuildKit. The CMD unit runs with
    systemd's default PATH, which matches the sudo PATH RUN steps get.
-6. M5: `ls`, `prune`.
+6. M5: `ls`, `prune`. **Done 2026-11-28** (FakeBoat policy tests; live `ls` and `prune --dry-run` on an empty
+   wallet). Each final's manifest lists its `chain`. `ls` and `prune` read it out of every saved snapshot through
+   the file API, with no machine. Prune keeps every tag's chain and the `--keep N` newest finals per project (with
+   their chains), and never touches a save in progress. **Decision change:** no automatic prune after each build,
+   because it could delete a teammate's fresh checkpoints in the same project before their final is saved.
 7. M6: README, release v0.1.0.

@@ -1,5 +1,5 @@
 use super::api::Api;
-use super::{Boat, BoxSpec, Saved, Stream};
+use super::{Allowance, Boat, BoxSpec, Manifest, Saved, Stream};
 use crate::{Error, Result};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
@@ -50,6 +50,8 @@ impl CliBoat {
         Error::new(format!("cannot run `{}` ({e}); install the boat CLI or set BOAT_BIN", self.bin.display()))
     }
 }
+
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 fn event_error(what: &str, e: &Value) -> Error {
     let msg = e["error"].as_str().or(e["message"].as_str()).unwrap_or("unknown error");
@@ -135,8 +137,27 @@ impl Boat for CliBoat {
         self.run_json(&["extend", id, "--ttl", &ttl_secs.to_string()]).map(drop)
     }
 
+    /// `boat stop` answers while the stop is `pending` (spike S8: ~8 s on `small`); a save before `completed`
+    /// would race the stop's own snapshot, so poll the operation.
     fn stop(&self, id: &str) -> Result<()> {
-        self.run_json(&["stop", id]).map(drop)
+        let events = self.run_json(&["stop", id])?;
+        let last = events.last().cloned().unwrap_or_default();
+        let op = &last["operation"];
+        let Some(stop_id) = op["id"].as_str() else { return Err(Error::new(format!("boat stop {id}: no operation id"))) };
+        let deadline = std::time::Instant::now() + STOP_TIMEOUT;
+        let mut status = op["status"].as_str().unwrap_or("pending").to_string();
+        loop {
+            match status.as_str() {
+                "completed" => return Ok(()),
+                "pending" | "failing" if std::time::Instant::now() < deadline => {}
+                "pending" | "failing" => return Err(Error::new(format!("boat stop {id}: still {status} after 15 min"))),
+                s => return Err(Error::new(format!("boat stop {id}: the stop ended as {s}"))),
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let events = self.run_json(&["stop", id, "--status", stop_id])?;
+            let last = events.last().cloned().unwrap_or_default();
+            status = last["stop"]["status"].as_str().unwrap_or("pending").to_string();
+        }
     }
 
     fn resume(&self, id: &str) -> Result<()> {
@@ -157,5 +178,17 @@ impl Boat for CliBoat {
 
     fn get_saved(&self, name: &str) -> Result<Option<Saved>> {
         self.api.get_saved(name)
+    }
+
+    fn delete_saved(&self, name: &str) -> Result<bool> {
+        self.api.delete_saved(name)
+    }
+
+    fn allowance(&self) -> Result<Option<Allowance>> {
+        self.api.allowance()
+    }
+
+    fn manifest(&self, snapshot_id: &str) -> Result<Option<Manifest>> {
+        self.api.manifest(snapshot_id)
     }
 }

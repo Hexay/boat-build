@@ -93,6 +93,7 @@ pub fn finalize(plan: &Plan, version: &str) -> String {
         "project": plan.project,
         "key": plan.steps.last().map(|s| s.key.as_str()),
         "snapshot": plan.final_snapshot(),
+        "chain": plan.steps.iter().map(|s| s.snapshot.as_str()).collect::<Vec<_>>(),
         "start": plan.start.as_ref().map(|_| systemd::UNIT),
     });
     let profile = "[ -r /etc/boat-build/env.sh ] && . /etc/boat-build/env.sh\n";
