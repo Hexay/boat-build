@@ -180,6 +180,14 @@ impl Boat for CliBoat {
         self.run_json(&["delete", id, "--yes"]).map(drop)
     }
 
+    fn rename(&self, id: &str, name: &str) -> Result<()> {
+        self.run_json(&["rename", id, name]).map(drop)
+    }
+
+    fn stale_boxes(&self, prefix: &str, before: &str) -> Result<Vec<String>> {
+        self.api.stale_boxes(prefix, before)
+    }
+
     fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>> {
         self.api.list_saved(prefix)
     }

@@ -175,6 +175,18 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
   together; one wait at the end covers them all. Cold `examples/node-app` with a tag: 461–481 s → 274 s.
   The ~120 s floor per save is boat's; one is left on the critical path.
 
+### `--no-wait`, S12–S13 (2026-11-28, paid account, everything deleted)
+
+- **S12: deleting a box while its save runs fails the save** ("no completed snapshot available for this sandbox",
+  16 s after the POST). Stopped boxes cost nothing, and boat keeps their disk for at least 14 days. So `--no-wait`
+  renames the stopped boxes `boat-build-reap-<project>` and leaves them to a detached `boat-build reap`, which
+  deletes them once every save settles; `prune` deletes reap boxes that stopped over an hour ago (list
+  `namePrefix` + `state=archived` + `stoppedBefore`; a box reads `archiving` with no `stoppedAt` for a few seconds
+  after the stop). Cold `examples/node-app` with a tag: exits at 59 s, tag ready and boxes gone at 185 s.
+- **S13: boat's apt is not slow.** The base image's sources list only third-party repos, so the FAQ's
+  `fr.archive.ubuntu.com` advice has nothing to change; `apt-get update` takes ~9 s and installing
+  postgresql-client + build-essential ~25 s, with no difference between the two runs.
+
 ### From boat's OpenAPI (`docs.boat.dev/openapi/boat-v1.yaml`, read 2026-11-28)
 
 - Saved names must match `^[a-z0-9][a-z0-9-]{0,62}$`, so `-t` follows that rule too. The cache names fit (≤60 chars).

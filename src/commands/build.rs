@@ -1,3 +1,4 @@
+use super::reap;
 use boat_build::boat::cli::CliBoat;
 use boat_build::boat::{Boat, Saved, Stream};
 use boat_build::build::{self, BuildOptions, Event};
@@ -54,6 +55,10 @@ pub struct BuildArgs {
     /// Keep the build box afterwards and print its id, for debugging
     #[arg(long, conflicts_with = "dry_run")]
     keep_box: bool,
+    /// Exit once the final saves start (about 2 minutes sooner); a background helper deletes the build box
+    /// when they are ready, and `boat-build prune` catches any it leaves
+    #[arg(long, conflicts_with_all = ["dry_run", "keep_box", "no_save"])]
+    no_wait: bool,
 }
 
 /// 2 h is the free-trial maximum; the keepalive renews it while steps run.
@@ -121,12 +126,22 @@ pub fn run(args: BuildArgs) -> Result<()> {
         use_cache: !(args.no_cache || args.pull),
         checkpoint_after: Duration::from_secs(args.checkpoint_after),
         poll: Duration::from_secs(3),
+        wait: !args.no_wait,
         secrets: secret_values,
     };
     let started = Instant::now();
     let outcome = build::build(&plan, &ctx, &boat, &build_opts, &mut print_event)?;
     eprintln!("boat-build: done in {:.0}s", started.elapsed().as_secs_f64());
     let result = args.tag.as_deref().unwrap_or(plan.final_snapshot());
+    if !outcome.handed_off.is_empty() {
+        let log = reap::spawn(args.org.as_deref(), &outcome.handed_off, &outcome.saved)?;
+        println!(
+            "saving {} in the background (about 2 minutes); then: boat new --from {result}",
+            outcome.saved.join(", ")
+        );
+        println!("check with `boat-build ls`; the cleanup helper logs to {}", log.display());
+        return Ok(());
+    }
     match outcome.saved.last() {
         _ if outcome.up_to_date => println!("up to date; start a box with: boat new --from {result}"),
         Some(_) => println!("saved {}; start a box with: boat new --from {result}", outcome.saved.join(", ")),

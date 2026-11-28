@@ -21,6 +21,9 @@ enum Command {
     Ls(LsArgs),
     /// Delete cache snapshots that no tag and no recent build needs
     Prune(PruneArgs),
+    /// Internal: the `--no-wait` cleanup helper
+    #[command(hide = true)]
+    Reap(commands::reap::ReapArgs),
 }
 
 fn main() -> ExitCode {
@@ -28,6 +31,7 @@ fn main() -> ExitCode {
         Command::Build(args) => commands::build::run(args),
         Command::Ls(args) => commands::cache::ls(args),
         Command::Prune(args) => commands::cache::prune(args),
+        Command::Reap(args) => commands::reap::run(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

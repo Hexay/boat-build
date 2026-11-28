@@ -48,36 +48,50 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Waits for every started save; their boxes must outlive them, and a failed save fails the build.
     pub(super) fn wait_ready(&self, log: &mut dyn FnMut(Event)) -> Result<()> {
-        let deadline = Instant::now() + SAVE_TIMEOUT;
-        let mut pending: Vec<&str> = self.saves.iter().map(String::as_str).collect();
-        if !pending.is_empty() {
-            log(Event::Info(format!("waiting for {} save(s) to finish", pending.len())));
+        if !self.saves.is_empty() {
+            log(Event::Info(format!("waiting for {} save(s) to finish", self.saves.len())));
         }
-        while !pending.is_empty() {
-            let mut still = Vec::new();
-            for name in pending {
-                match self.boat.get_saved(name)? {
-                    Some(s) if s.status == "ready" => {}
-                    Some(s) if s.status == "failed" => {
-                        let why = s.error.as_deref().unwrap_or("no reason given");
-                        return Err(Error::new(format!("saving {name} failed: {why}")));
-                    }
-                    _ => still.push(name),
-                }
-            }
-            pending = still;
-            if pending.is_empty() {
-                break;
-            }
-            if interrupted() || Instant::now() > deadline {
-                return Err(Error::new(format!("gave up waiting for {}", pending.join(", "))));
-            }
-            std::thread::sleep(self.opts.poll);
-        }
-        Ok(())
+        wait_saves(self.boat, &self.saves, self.opts.poll)
     }
+}
+
+/// Waits for every named save; their boxes must outlive them (S12), and a failed save is an error.
+fn wait_saves(boat: &dyn Boat, names: &[String], poll: Duration) -> Result<()> {
+    let deadline = Instant::now() + SAVE_TIMEOUT;
+    let mut pending: Vec<&str> = names.iter().map(String::as_str).collect();
+    while !pending.is_empty() {
+        let mut still = Vec::new();
+        for name in pending {
+            match boat.get_saved(name)? {
+                Some(s) if s.status == "ready" => {}
+                Some(s) if s.status == "failed" => {
+                    let why = s.error.as_deref().unwrap_or("no reason given");
+                    return Err(Error::new(format!("saving {name} failed: {why}")));
+                }
+                _ => still.push(name),
+            }
+        }
+        pending = still;
+        if pending.is_empty() {
+            break;
+        }
+        if interrupted() || Instant::now() > deadline {
+            return Err(Error::new(format!("gave up waiting for {}", pending.join(", "))));
+        }
+        std::thread::sleep(poll);
+    }
+    Ok(())
+}
+
+/// The `--no-wait` helper's job: once the saves settle, delete the boxes they were saved from, even if a save
+/// failed. Returns the first error after deleting.
+pub fn reap(boat: &dyn Boat, boxes: &[String], saves: &[String], poll: Duration) -> Result<()> {
+    let waited = wait_saves(boat, saves, poll);
+    for id in boxes {
+        boat.delete(id)?;
+    }
+    waited
 }
 
 /// Whether `tag` already holds the build whose final cache name is `final_name`, per its manifest.

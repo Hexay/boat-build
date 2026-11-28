@@ -1,5 +1,7 @@
 use super::BuildOptions;
+use crate::Result;
 use crate::boat::Boat;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 
 /// The build's boxes: the one steps run on, and stopped ones left alone until their checkpoint saves are ready.
@@ -9,11 +11,22 @@ pub(super) struct Boxes<'a> {
     current: Mutex<String>,
     all: Mutex<Vec<String>>,
     keep: bool,
+    handed_off: AtomicBool,
 }
 
 impl<'a> Boxes<'a> {
     pub(super) fn new(boat: &'a dyn Boat, id: String, keep: bool) -> Self {
-        Boxes { boat, current: Mutex::new(id.clone()), all: Mutex::new(vec![id]), keep }
+        Boxes { boat, current: Mutex::new(id.clone()), all: Mutex::new(vec![id]), keep, handed_off: false.into() }
+    }
+
+    /// Renames every box to `name` so `prune` can find them, and leaves deleting them to the caller.
+    pub(super) fn hand_off(&self, name: &str) -> Result<Vec<String>> {
+        let all = self.all.lock().unwrap().clone();
+        for id in &all {
+            self.boat.rename(id, name)?;
+        }
+        self.handed_off.store(true, Ordering::SeqCst);
+        Ok(all)
     }
 
     pub(super) fn current(&self) -> String {
@@ -44,6 +57,9 @@ impl<'a> Boxes<'a> {
 
 impl Drop for Boxes<'_> {
     fn drop(&mut self) {
+        if self.handed_off.load(Ordering::SeqCst) {
+            return;
+        }
         let current = self.current();
         for id in self.all.lock().unwrap().iter() {
             if self.keep && *id == current {
