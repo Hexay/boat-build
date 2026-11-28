@@ -61,6 +61,12 @@ fn event_error(what: &str, e: &Value) -> Error {
     }
 }
 
+/// The box id from `boat new`/`boat fork --wait` JSON events.
+fn ready_id(events: &[Value], what: &str) -> Result<String> {
+    let ready = events.iter().rev().find(|e| e["event"] == "ready").or(events.iter().find(|e| e["id"].is_string()));
+    ready.and_then(|e| e["id"].as_str()).map(str::to_string).ok_or_else(|| Error::new(format!("{what}: no sandbox id")))
+}
+
 fn tail(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes);
     let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -80,12 +86,7 @@ impl Boat for CliBoat {
         if let Some(from) = &spec.from {
             args.extend(["--from", from]);
         }
-        let events = self.run_json(&args)?;
-        let ready = events.iter().rev().find(|e| e["event"] == "ready").or(events.iter().find(|e| e["id"].is_string()));
-        ready
-            .and_then(|e| e["id"].as_str())
-            .map(str::to_string)
-            .ok_or_else(|| Error::new("boat new: no sandbox id in the output"))
+        ready_id(&self.run_json(&args)?, "boat new")
     }
 
     fn exec(&self, id: &str, command: &str, output: &mut dyn FnMut(Stream, &str)) -> Result<i32> {
@@ -164,12 +165,15 @@ impl Boat for CliBoat {
         }
     }
 
-    fn resume(&self, id: &str) -> Result<()> {
-        self.run_json(&["resume", id]).map(drop)
+    fn fork(&self, id: &str, spec: &BoxSpec) -> Result<String> {
+        let ttl = spec.ttl_secs.to_string();
+        let args = ["fork", id, "--wait", "--no-env", "--no-monitoring", "--ttl", &ttl];
+        ready_id(&self.run_json(&args)?, "boat fork")
     }
 
+    /// Through the API: `boat snapshot` waits until the save is ready (about two minutes).
     fn save(&self, id: &str, name: &str) -> Result<()> {
-        self.run_json(&["snapshot", id, name]).map(drop)
+        self.api.save(id, name)
     }
 
     fn delete(&self, id: &str) -> Result<()> {

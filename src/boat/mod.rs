@@ -80,8 +80,11 @@ pub trait Boat: Sync {
     fn extend(&self, id: &str, ttl_secs: u64) -> Result<()>;
     /// Returns once the stop has completed, so its snapshot holds every write.
     fn stop(&self, id: &str) -> Result<()>;
-    fn resume(&self, id: &str) -> Result<()>;
-    /// Starts saving `name`; it is usable once `get_saved` reports `ready`. Reusing a name replaces it.
+    /// A new running box from `id`'s latest snapshot (a stopped box's stop snapshot), set up like `create`.
+    /// Counts as one start against boat's rate limit.
+    fn fork(&self, id: &str, spec: &BoxSpec) -> Result<String>;
+    /// Starts saving `name` and returns at once; it is usable once `get_saved` reports `ready`. Reusing a name
+    /// replaces it. Boat captures late, so `id` must not change until then (docs/plan.md, S10).
     fn save(&self, id: &str, name: &str) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
     fn list_saved(&self, prefix: &str) -> Result<Vec<Saved>>;

@@ -62,9 +62,10 @@ boat-build prune --keep 2           # delete what no tag needs, keeping the 2 ne
 2. boat-build finds the longest prefix already saved as `bb-<project>-<key>` and starts one build box from it, with
    `--no-env --no-monitoring` so none of your boat secrets or repos are on it.
 3. It runs the remaining steps with live output. After a slow step (over 60 s) or one marked `# boat: checkpoint`,
-   it stops the box, saves a checkpoint and resumes it, which takes about a second.
-4. It saves the final snapshot and the tag, waits until boat reports them ready, and deletes the box. The box is
-   deleted on failure and Ctrl-C too.
+   it stops the box, starts saving a checkpoint from it, and carries on in a fork of it, so the build never waits
+   for a checkpoint save (each takes boat about two minutes).
+4. It saves the final snapshot and the tag together, waits until boat reports every save ready, and deletes its
+   boxes. They are deleted on failure and Ctrl-C too.
 
 The cache is boat's own saved-snapshot list, so teammates sharing an `--org` share it.
 
@@ -111,7 +112,7 @@ build's records before each save.
 - Cached steps keep the base image they were built on, as in Docker. `--pull` or `--no-cache` rebuilds everything.
 - Each saved snapshot past your plan's included ones costs $0.056 a day; `boat-build ls` shows the total. Don't
   `prune` while a teammate is mid-build in the same project: their new checkpoints don't belong to a build yet.
-- Every build counts as one machine start toward boat's rate limit; checkpoint resumes don't.
+- Every build counts as one machine start toward boat's rate limit, plus one per checkpoint (the fork).
 
 ## Status
 

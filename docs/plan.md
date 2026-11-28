@@ -71,14 +71,16 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 3. `boat new --no-env --no-monitoring --type T [--from checkpoint] --ttl 7200 --json`. Record the id for cleanup.
 4. For each remaining step:
    - **RUN**: `boat exec <id> --timeout 0 -- <wrapper>`, streamed live. The wrapper does `cd WORKDIR`,
-     `sudo -u USER`, sources `/etc/boat-build/env` and runs `bash -euo pipefail`. Exit code ≠ 0 fails the build.
+     `sudo -u USER`, sources `/etc/boat-build/env` and runs the step's shell (`/bin/sh -c`, or what `SHELL` set).
+     Exit code ≠ 0 fails the build.
    - **COPY/ADD**: tar the matching context locally, `boat scp` it to `/tmp`, extract with owner and mode, remove the tar.
    - **ENV/ARG/WORKDIR/USER**: update the build state. ENV also goes to `/etc/boat-build/env` and `/etc/profile.d/boat-build.sh`.
    - Time each step. If it took longer than `--checkpoint-after`, or carries `# boat: checkpoint`, run
-     `boat stop`, save `bb-<project>-<k_i>`, then `boat resume`. A warm resume costs no start. Extend the TTL
-     when the remaining time is under 30 min.
-5. Final: write and enable the CMD unit, `sync`, save `bb-<project>-<k_n>`, and save the `-t` tag if given.
-6. Delete the box. Prune. Print `boat new --from <tag>`.
+     `boat stop`, start saving `bb-<project>-<k_i>` through the API, then `boat fork` the stopped box and continue
+     on the fork. The stopped box stays untouched until its save is ready (S10–S11); each checkpoint costs one
+     start. Keep the current box's TTL extended.
+5. Final: write and enable the CMD unit, stop, and start saving `bb-<project>-<k_n>` and the `-t` tag together.
+6. Wait until every save is ready, then delete every box. Print `boat new --from <tag>`.
 
 ## Modules (≤300 lines each)
 
@@ -110,7 +112,7 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 - boat's base image ships its own tools ahead of apt's on login-shell `PATH`. After `apt-get install nodejs` (22),
   `node --version` in a login shell still printed v24. Say so in the README; use absolute paths or set PATH.
 - `boat exec` runs as `user` with passwordless sudo, so step scripts use `sudo -H -u <USER>`, and root is the default as in Docker.
-- Every build costs one start, plus one per resume. Trial accounts are capped at 2 h TTL and get no `large`.
+- Every build costs one start, plus one per checkpoint (a fork). Trial accounts are capped at 2 h TTL and get no `large`.
 - `boat exec` doesn't count as activity, so the build box's TTL must be extended explicitly.
 - Secrets: process monitoring records command lines, so secrets never appear on one, and `--no-monitoring`
   adds a second layer. Warn that a secret written to disk by the user's own RUN step will be saved.
@@ -130,7 +132,8 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 
 - **Preflight:** detect a trial account (`boat limits --json`) and refuse with the 403 message before
   creating a box. Say in the README that trial accounts cannot use boat-build.
-- **Checkpoint method, default stop → save → resume.** A stop takes a complete final snapshot (proven), and
+- **Checkpoint method, default stop → save → resume** (superseded by stop → save → fork, see S10–S11). A stop
+  takes a complete final snapshot (proven), and
   a resume within 10 min gets the kept machine back without counting as a start (FAQ). Saving the running
   box directly is a later optimisation if S2 proves it fresh.
 - `step.rs` parses the S6 JSONL events, which gives exact exit codes and separate stdout and stderr streams.
@@ -159,14 +162,27 @@ ki = H("boat-build/v1" | k(i-1) | kind | fields)  H = sha256 over length-prefixe
 - When checking for leaks, never put the secret on a `sudo` command line: sudo logs it to `/var/log/auth.log`
   (that caused a false positive).
 
+### Save speed, S10–S11 (2026-11-28, paid account, everything deleted)
+
+- **Every save takes ~120 s** to reach `ready`, from a stopped or a running box, after a big change or a tiny one.
+  Stops take 3–11 s, resumes and forks 1–3 s. Two saves started together both finish in ~120 s.
+- `boat snapshot` (the CLI) waits until the save is ready (136 s); `POST /saved-snapshots` answers 202 at once.
+- **A save captures late.** A box resumed right after its save was accepted put a file it wrote after the resume
+  into that save. So a box must not change until its save is ready (the FAQ says the same).
+- **A fork of a stopped box** (2.4 s) holds the stop's state, and the box's own save stays clean while the build
+  writes on the fork: the checkpoint had the step's file and none of the fork's.
+- So: checkpoints stop → save via the API → fork, and the build continues on the fork; final and tag saves start
+  together; one wait at the end covers them all. Cold `examples/node-app` with a tag: 461–481 s → 274 s.
+  The ~120 s floor per save is boat's; one is left on the critical path.
+
 ### From boat's OpenAPI (`docs.boat.dev/openapi/boat-v1.yaml`, read 2026-11-28)
 
 - Saved names must match `^[a-z0-9][a-z0-9-]{0,62}$`, so `-t` follows that rule too. The cache names fit (≤60 chars).
 - A save answers `202 saving` and finishes later (`ready`/`failed`). The build polls `GET /saved-snapshots/{name}`
   and deletes the box only after every save settles, including checkpoints taken before a failed step.
 - Re-saving a name replaces it once the new save is ready, which is how tags, `--no-cache` and `--pull` update.
-- Saving a running box "takes a fresh capture first", so S2 is answered by the docs. Checkpoints still stop first;
-  saving the running box would skip the resume and is the later optimisation.
+- Saving a running box "takes a fresh capture first", so S2 is answered by the docs. It doesn't help a
+  checkpoint: the capture is late, so the build would have to wait anyway (S10).
 - `GET /saved-snapshots?namePrefix=bb-<project>-` is the cache lookup; `X-Boat-Org` scopes it to `--org`.
 - `FROM boat:<name>` keys on the base's `snapshotId`, so re-saving the base invalidates the cache.
 

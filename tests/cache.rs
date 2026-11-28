@@ -13,7 +13,7 @@ fn after<'a>(calls: &'a [String], prefix: &str) -> &'a [String] {
 }
 
 #[test]
-fn forced_checkpoint_stops_saves_and_resumes() {
+fn forced_checkpoint_saves_the_stopped_box_and_builds_on_a_fork() {
     let n = names(CP);
     let boat = FakeBoat::default();
     let out = run(&boat, CP, &opts(true)).unwrap();
@@ -25,11 +25,17 @@ fn forced_checkpoint_stops_saves_and_resumes() {
             "exec other".into(),
             "stop".into(),
             format!("save {}", n[3]),
-            "resume".into(),
+            "fork bx_fake".into(),
             "exec mkdir -p /tmp".into()
         ]
     );
+    let boxes = boat.exec_boxes.lock().unwrap();
+    let scrub = boat.commands.lock().unwrap().iter().position(|c| c.contains(".ascii/processes")).unwrap();
+    assert!(boxes[scrub + 1..].iter().all(|b| b == "bx_fork1"), "the saving box must not change: {boxes:?}");
     assert_eq!(out.saved, vec![n[3].clone(), n[5].clone(), "demo".into()]);
+    let deletes: Vec<_> = calls.iter().filter(|c| c.starts_with("delete ")).collect();
+    assert_eq!(deletes, ["delete bx_fake", "delete bx_fork1"], "both boxes go, after the saves");
+    assert!(calls.iter().rposition(|c| c.starts_with("save ")) < calls.iter().position(|c| c == "delete bx_fake"));
 }
 
 #[test]
@@ -45,7 +51,7 @@ fn slow_steps_checkpoint_and_no_save_never_does() {
     o.save = false;
     let boat = FakeBoat::default();
     run(&boat, DF, &o).unwrap();
-    assert!(!boat.calls().iter().any(|c| c == "stop" || c == "resume"));
+    assert!(!boat.calls().iter().any(|c| c == "stop" || c.starts_with("fork")));
 }
 
 #[test]
@@ -132,5 +138,5 @@ fn a_failure_after_a_checkpoint_keeps_the_checkpoint() {
     let boat = FakeBoat { fail_exec_containing: Some("run-4"), ..Default::default() };
     assert!(run(&boat, CP, &opts(true)).is_err());
     assert_eq!(boat.saved.lock().unwrap().get(&n[3]).map(String::as_str), Some("ready"));
-    assert_eq!(boat.calls().last().unwrap(), "delete bx_fake");
+    assert!(boat.calls().ends_with(&["delete bx_fake".into(), "delete bx_fork1".into()]));
 }
