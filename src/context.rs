@@ -156,7 +156,9 @@ impl Context {
         while let Some(entry) = walk.next() {
             let entry = entry.map_err(|e| Error::new(format!("reading context: {e}")))?;
             let rel = entry.path().strip_prefix(&self.root).expect("walk stays under root");
-            let Some(rel) = rel.to_str().map(|s| s.to_string()) else {
+            // Joined with `/` on every OS: matching, keys and tar paths all use Docker's separator.
+            let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+            let Some(rel) = parts.map(|p| p.join("/")) else {
                 return Err(Error::new(format!("non-UTF-8 path in context: {}", rel.display())));
             };
             if rel.is_empty() {
