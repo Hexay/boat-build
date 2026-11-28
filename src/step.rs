@@ -72,7 +72,7 @@ pub fn copy_tar(ctx: &Context, op: &Op, out: &Path) -> Result<usize> {
     };
     let mode =
         chmod.as_deref().map(|m| u32::from_str_radix(m, 8)).transpose().map_err(|_| Error::new("bad --chmod"))?;
-    let mut tar = tar::Builder::new(std::fs::File::create(out)?);
+    let mut tar = tar::Builder::new(std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(out)?));
     tar.follow_symlinks(false);
     for (rel, dst) in &map {
         let src = ctx.root().join(rel);
@@ -93,7 +93,7 @@ pub fn copy_tar(ctx: &Context, op: &Op, out: &Path) -> Result<usize> {
             tar.append_data(&mut header, path, std::fs::File::open(&src)?)?;
         }
     }
-    tar.finish()?;
+    std::io::Write::flush(&mut tar.into_inner()?)?;
     Ok(map.len())
 }
 

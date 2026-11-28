@@ -1,4 +1,4 @@
-use crate::key::{KeyHasher, sha256_hex};
+use crate::key::{KeyHasher, sha256_hex_reader};
 use crate::{Error, Result};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
@@ -97,14 +97,15 @@ impl Context {
         let mut out = Vec::new();
         for raw in srcs {
             let src = clean_src(raw)?;
+            let matcher = if src.contains(['*', '?', '[']) { Some(glob(&src)?) } else { None };
+            let prefix = format!("{src}/");
             let mut mapped: Vec<(String, String)> = Vec::new();
             for f in all {
                 let anchor = if src.is_empty() {
                     Some("")
-                } else if src.contains(['*', '?', '[']) {
-                    let m = glob(&src)?;
-                    ancestors(f).collect::<Vec<_>>().into_iter().rev().find(|a| m.is_match(a))
-                } else if *f == src || f.starts_with(&format!("{src}/")) {
+                } else if let Some(m) = &matcher {
+                    ancestors(f).filter(|a| m.is_match(a)).last()
+                } else if *f == src || f.starts_with(&prefix) {
                     Some(src.as_str())
                 } else {
                     None
@@ -132,6 +133,7 @@ impl Context {
         let files = self.resolve(srcs)?;
         let mut h = KeyHasher::new("boat-build/context/v1");
         let mut bytes = 0;
+        let mut buf = vec![0u8; 64 * 1024];
         for rel in &files {
             let path = self.root.join(rel);
             let meta = std::fs::symlink_metadata(&path)?;
@@ -140,7 +142,7 @@ impl Context {
                 h.field("link").field(std::fs::read_link(&path)?.as_os_str().as_encoded_bytes())
             } else {
                 bytes += meta.len();
-                h.field("file").field(sha256_hex(&std::fs::read(&path)?))
+                h.field("file").field(sha256_hex_reader(std::fs::File::open(&path)?, &mut buf)?)
             };
         }
         Ok(Digest { hex: h.finish(), files: files.len(), bytes })
